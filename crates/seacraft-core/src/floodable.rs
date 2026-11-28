@@ -688,7 +688,8 @@ fn tangent_waterline(hull: &Hull, margin: &[Vec3], trim: f64) -> (f64, Plane) {
     )
 }
 
-/// Floodable length at `x`, interpolated along the curve; `None` outside it.
+/// Floodable length at `x`, interpolated along the curve; `None` outside it. Points sharing a centre count as
+/// one, the longest.
 pub fn floodable_at(curve: &FloodableCurve, x: f64) -> Option<f64> {
     let pts = &curve.points;
     let first = pts.first()?;
@@ -696,20 +697,22 @@ pub fn floodable_at(curve: &FloodableCurve, x: f64) -> Option<f64> {
     if !(first.x_mid..=last.x_mid).contains(&x) {
         return None;
     }
+    // Points sharing a centre count as one, the longest, as `compute` keeps them.
+    let longest_at = |c: f64| {
+        pts[pts.partition_point(|p| p.x_mid < c)..pts.partition_point(|p| p.x_mid <= c)]
+            .iter()
+            .map(|p| p.length)
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
     let k = pts.partition_point(|p| p.x_mid < x);
-    // Points centred at x itself: the longest is the floodable length there.
-    let at = pts[k..]
-        .iter()
-        .take_while(|p| p.x_mid == x)
-        .map(|p| p.length)
-        .fold(f64::NEG_INFINITY, f64::max);
-    if at > f64::NEG_INFINITY {
-        return Some(at);
+    if pts[k].x_mid == x {
+        return Some(longest_at(x));
     }
     // Strictly between the first and last points here, so 0 < k < len and the points differ in x.
-    let (p0, p1) = (pts[k - 1], pts[k]);
-    let f = (x - p0.x_mid) / (p1.x_mid - p0.x_mid);
-    Some(p0.length + f * (p1.length - p0.length))
+    let (x0, x1) = (pts[k - 1].x_mid, pts[k].x_mid);
+    let (l0, l1) = (longest_at(x0), longest_at(x1));
+    let f = (x - x0) / (x1 - x0);
+    Some(l0 + f * (l1 - l0))
 }
 
 /// The curves as a standalone SVG chart in English: see [`svg_tr`].
@@ -1379,15 +1382,29 @@ mod tests {
             trim_m: 0.0,
             draft: 1.0,
         };
+        // Both orders of the shared centre, at either end of an interval, interpolate from the longest.
+        for points in [
+            vec![pt(4.0, 1.0), pt(5.0, 2.0), pt(5.0, 4.0), pt(6.0, 1.0)],
+            vec![pt(4.0, 1.0), pt(5.0, 4.0), pt(5.0, 2.0), pt(6.0, 1.0)],
+        ] {
+            let curve = FloodableCurve {
+                permeability: 0.85,
+                points,
+                checks: Vec::new(),
+            };
+            assert_eq!(floodable_at(&curve, 5.0), Some(4.0));
+            assert_eq!(floodable_at(&curve, 4.5), Some(2.5));
+            assert_eq!(floodable_at(&curve, 5.5), Some(2.5));
+            assert_eq!(floodable_at(&curve, 4.0), Some(1.0));
+            assert_eq!(floodable_at(&curve, 6.0), Some(1.0));
+        }
+        // Unique centres interpolate as before.
         let curve = FloodableCurve {
             permeability: 0.85,
-            points: vec![pt(4.0, 1.0), pt(5.0, 2.0), pt(5.0, 4.0), pt(6.0, 1.0)],
+            points: vec![pt(4.0, 1.0), pt(5.0, 3.0), pt(6.0, 1.0)],
             checks: Vec::new(),
         };
-        assert_eq!(floodable_at(&curve, 5.0), Some(4.0));
-        assert_eq!(floodable_at(&curve, 4.5), Some(1.5));
-        assert_eq!(floodable_at(&curve, 4.0), Some(1.0));
-        assert_eq!(floodable_at(&curve, 6.0), Some(1.0));
+        assert_eq!(floodable_at(&curve, 4.5), Some(2.0));
     }
 
     #[test]
