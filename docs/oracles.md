@@ -2161,9 +2161,25 @@ is evaluated with exact piecewise integrals.
 - `a_margin_line_near_the_keel_still_sweeps_the_whole_trim_range`: the same box with a margin line
   $z = 0.2 + 0.18x$ m, $\nabla = 30$ m³, $LCG = 6.5$ m. The waterline parallel to it, at a trim of 1.8 m, floats
   $B \int_0^L (0.2 + 0.18x)\,dx = 44$ m³; the sweep reaches trims beyond 1.0 m and finds points there.
+- `a_floating_trim_between_the_sweep_samples_is_found`: the same box with a margin line $z = 1 + 0.099x$ m. The
+  waterline along it, at a trim of −0.99 m, floats $B \int_0^L (1 + 0.099x)\,dx = 59.8$ m³ with
+  $x_B = 83 / 14.95 = 5.552$ m; the 0.05 m samples either side, −0.95 and −1.00 m, float 59.0 and 59.6 m³. With
+  $LCG = 5.551$ m, $\nabla = 59.7$ m³ (no sample floats it) and $\nabla = 59.599$ m³ (the −1.00 m sample floats it
+  by 0.001 m³, centred some 500 m off the hull) each give points on every curve and no error.
+- `a_floating_trim_around_a_lower_sampled_peak_is_found`: a 10 m prism of V section (sides $y = \pm z$, sectional
+  area $z^2$) with a margin line through 1.40, 1.00 and 1.4125 m at $x = 0$, 5 and 10 m, and its mirror image. A
+  waterline through the midship point at trim $\tau$ floats $\int_0^L (1 + \tau (x - 5)/L)^2\,dx = 10 + \tfrac56
+  \tau^2$ m³ until it lies along a sheer line: 10.533 m³ at $|\tau| = 0.80$ m (a sample) and 10.567 m³ at
+  $|\tau| = 0.825$ m (between samples). $\nabla = 10.55$ m³ is not too heavy in either orientation.
 - `a_compartment_stops_at_the_water_at_both_dry_ends`: cumulative volumes by construction, dry over $[0, 2]$ and
-  $[4, 6]$ m with 1 m³ in each of $[2, 3]$ and $[3, 4]$ m (centroids 2.5 and 3.5 m): the compartment holding all 2 m³
-  with its centroid at 3 m is $[2, 4]$ m within $10^{-9}$ m.
+  $[4, 6]$ m with 1 m³ in each of $[2, 3]$ and $[3, 4]$ m (sectional area linear $0 \to 2 \to 0$ m², centroids
+  $8/3$ and $10/3$ m): the compartment holding all 2 m³ with its centroid at 3 m is $[2, 4]$ m within $10^{-9}$ m.
+- `a_compartment_inside_one_station_interval_has_its_own_centroid`: a unit sectional area over $[0, 2]$ m with
+  stations at 0, 1 and 2 m puts 0.25 m³ centred at 0.25 m in $[0.125, 0.375]$ m; a sectional area rising
+  $0 \to 2$ m² over $[0, 1]$ m ($Q = x^2$, $M = 2x^3/3$) puts the 0.25 m³ after the first in $[0.5, \sqrt{0.5}]$ m.
+  Closed forms, derived here.
+- `floodable_at_a_shared_centre_is_the_longest`: points by construction, two sharing the centre 5 m (2 and 4 m long,
+  in either order): 4 m at 5 m, and $1 + 0.5 (4 - 1) = 2.5$ m at 4.5 and 5.5 m by linear interpolation.
 - `the_plot_scale_holds_the_longest_compartment`: at $T = 1.90$ m the longest point is under 8 m; with bulkheads at
   1 and 9 m each of the three SVG triangles is as high as its base is long within 0.3 px.
 - `a_curve_does_not_depend_on_the_other_permeabilities` (demo hull, level 2, 8 t): the $\mu = 0.60$ curve asked

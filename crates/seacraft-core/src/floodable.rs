@@ -437,9 +437,9 @@ struct Trial {
 /// Trims outward from even keel in both directions, past trims where no permeability gives a point yet, until
 /// three in a row give none after one has; then trims between neighbours whose points lie far apart along the
 /// hull or where a curve ends. Each direction has its own share of the waterlines, so a long run one way does
-/// not starve the other. When no sampled trim floats the ship, the trims around the one that floats most are
-/// searched before the loading is called too heavy: the most can lie between samples, where the margin point
-/// the waterline touches changes.
+/// not starve the other. When no sampled trim gives a point, the trims around each sampled peak of the floated
+/// volume are searched before the loading is called too heavy or its curves empty: the most can lie between
+/// samples, where the margin point the waterline touches changes.
 fn sweep(
     hull: &Hull,
     margin: &[Vec3],
@@ -474,7 +474,9 @@ fn sweep(
         }
     }
     trials.sort_by(|a, b| a.trim.total_cmp(&b.trim));
-    if trials.iter().all(|t| !t.floats) {
+    // No point yet: the ship floats nowhere it was sampled, or only barely, where the little water lost centres
+    // off the hull. The trims that float most may still give points, so they seed the refinement below.
+    if trials.iter().all(|t| t.points.iter().all(Option::is_none)) {
         if let Some(t) = floating_between_samples(&trials, step, eval) {
             trials.push(t);
             trials.sort_by(|a, b| a.trim.total_cmp(&b.trim));
@@ -512,38 +514,61 @@ fn sweep(
     trials
 }
 
-/// A trim that floats the ship near the sampled one that floats most, `trials` sorted by trim: a golden-section
-/// search for the most floated between that sample's neighbours, stopping at the first trim that floats.
+/// Most sampled peaks searched between their neighbours: the floated volume over trim has one peak for each
+/// change of the margin point the waterline touches, a few on any real sheer.
+const MAX_PEAKS: usize = 8;
+
+/// The trim that floats the ship most near a sampled peak, `trials` sorted by trim: around each sample that
+/// floats at least as much as its neighbours, highest first, a golden-section search for the most floated
+/// between those neighbours. The first maximum that gives a point is returned, else the one that floats most,
+/// or `None` when none floats.
 fn floating_between_samples(
     trials: &[Trial],
     step: f64,
     eval: &dyn Fn(f64) -> Trial,
 ) -> Option<Trial> {
     const R: f64 = 0.618_033_988_749_895; // (√5 − 1) / 2
-    let i = (0..trials.len()).max_by(|&a, &b| trials[a].lost.total_cmp(&trials[b].lost))?;
-    let mut lo = i
-        .checked_sub(1)
-        .map_or(trials[i].trim - step, |j| trials[j].trim);
-    let mut hi = trials.get(i + 1).map_or(trials[i].trim + step, |t| t.trim);
-    let mut c = eval(hi - R * (hi - lo));
-    let mut d = eval(lo + R * (hi - lo));
-    for _ in 0..40 {
-        for t in [&c, &d] {
-            if t.floats {
-                return Some(t.clone());
+    let lost = |j: Option<usize>| {
+        j.and_then(|j| trials.get(j))
+            .map_or(f64::NEG_INFINITY, |t| t.lost)
+    };
+    let mut peaks: Vec<usize> = (0..trials.len())
+        .filter(|&i| {
+            trials[i].lost >= lost(i.checked_sub(1)) && trials[i].lost >= lost(Some(i + 1))
+        })
+        .collect();
+    peaks.sort_by(|&a, &b| trials[b].lost.total_cmp(&trials[a].lost));
+    let mut best: Option<Trial> = None;
+    for i in peaks.into_iter().take(MAX_PEAKS) {
+        let mut lo = i
+            .checked_sub(1)
+            .map_or(trials[i].trim - step, |j| trials[j].trim);
+        let mut hi = trials.get(i + 1).map_or(trials[i].trim + step, |t| t.trim);
+        let mut c = eval(hi - R * (hi - lo));
+        let mut d = eval(lo + R * (hi - lo));
+        for _ in 0..40 {
+            if c.lost > d.lost {
+                hi = d.trim;
+                d = c;
+                c = eval(hi - R * (hi - lo));
+            } else {
+                lo = c.trim;
+                c = d;
+                d = eval(lo + R * (hi - lo));
             }
         }
-        if c.lost > d.lost {
-            hi = d.trim;
-            d = c;
-            c = eval(hi - R * (hi - lo));
-        } else {
-            lo = c.trim;
-            c = d;
-            d = eval(lo + R * (hi - lo));
+        let top = if c.lost > d.lost { c } else { d };
+        if !top.floats {
+            continue;
+        }
+        if top.points.iter().any(Option::is_some) {
+            return Some(top);
+        }
+        if best.as_ref().is_none_or(|b| top.lost > b.lost) {
+            best = Some(top);
         }
     }
-    [c, d].into_iter().find(|t| t.floats)
+    best
 }
 
 /// Stations along the hull: strictly inside its ends, where a section cut is well defined, plus the ends.
@@ -1282,7 +1307,11 @@ mod tests {
     /// The trim that floats most can fall between the sweep's samples: with the margin line at z = 1 + 0.099 x
     /// the tangent waterline lies along it at a trim of −0.99 m and floats 4 ∫ (1 + 0.099 x) dx = 59.8 m³,
     /// but the 0.05 m samples either side, −0.95 and −1.00 m, float 59.0 and 59.6 m³ (hand integration over the
-    /// 10 × 4 m box). A 59.7 m³ ship is not too heavy.
+    /// 10 × 4 m box). A 59.7 m³ ship is not too heavy, and with its LCG at 5.551 m, near that waterline's
+    /// centre of buoyancy (∫ x (1 + 0.099 x) dx / ∫ (1 + 0.099 x) dx = 83 / 14.95 = 5.552 m), the water lost
+    /// there centres on the hull, so every curve has points. A 59.599 m³ ship floats barely at the −1.00 m
+    /// sample (59.6 m³, the 0.001 m³ lost centred some 500 m off the hull), and still gets its curves from
+    /// the trims nearer −0.99 m.
     #[test]
     fn a_floating_trim_between_the_sweep_samples_is_found() {
         let hull = barge_hull();
@@ -1292,13 +1321,88 @@ mod tests {
                 [-0.5 * B, 0.5 * B].map(|y| Vec3::new(x, y, 1.0 + 0.099 * x + M))
             })
             .collect();
-        let p = Particulars {
-            displacement_t: 59.7,
-            target_volume: 59.7,
-            ..barge_particulars(1.0)
-        };
-        let res = compute_with_deck_edge(&hull, &p, &FloodableOptions::default(), &deck);
-        assert!(res.is_ok(), "{:?}", res.err());
+        for volume in [59.7, 59.599] {
+            let p = Particulars {
+                displacement_t: volume,
+                target_volume: volume,
+                lcg: 5.551,
+                ..barge_particulars(1.0)
+            };
+            let res = compute_with_deck_edge(&hull, &p, &FloodableOptions::default(), &deck)
+                .unwrap_or_else(|e| panic!("{volume} m³: {e}"));
+            for curve in &res.curves {
+                assert!(
+                    !curve.points.is_empty(),
+                    "{volume} m³, μ {}",
+                    curve.permeability
+                );
+            }
+        }
+    }
+
+    /// A 10 m prism of V section, keel at z = 0 and sides y = ±z up to z = 2 m, so a section's area is z².
+    fn v_prism_hull() -> Hull {
+        let mut s = make_box_barge(L, B, D);
+        s.points.clear();
+        s.faces.clear();
+        s.edges.clear();
+        for (x, y, z) in [
+            (0.0, 0.0, 0.0),
+            (L, 0.0, 0.0),
+            (0.0, -2.0, 2.0),
+            (L, -2.0, 2.0),
+            (0.0, 2.0, 2.0),
+            (L, 2.0, 2.0),
+        ] {
+            s.add_point(Vec3::new(x, y, z));
+        }
+        for face in [
+            vec![0, 1, 3, 2],
+            vec![1, 0, 4, 5],
+            vec![2, 3, 5, 4],
+            vec![0, 2, 4],
+            vec![1, 5, 3],
+        ] {
+            s.add_face(face, 0);
+        }
+        s.initialize_trace();
+        for edge in &mut s.edges {
+            edge.crease = true;
+        }
+        for point in &mut s.points {
+            point.kind = crate::mesh::VertexKind::Corner;
+        }
+        Hull::new(
+            &s,
+            SubdivisionOptions {
+                level: 0,
+                mode: SubdivisionMode::Loop,
+            },
+        )
+    }
+
+    /// The trim that floats most can lie between samples around a peak other than the highest sample. On the
+    /// V prism with a sagging margin line at 1.40, 1.00 and 1.4125 m over x = 0, 5 and 10 m, a waterline through
+    /// the midship point at slope s floats ∫ (1 + s (x − 5))² dx = 10 + (5/6) τ² (τ = 10 s, hand integration)
+    /// until it lies along one of the two sheer lines: at |τ| = 0.80 m it floats 10.533 m³, on a 0.05 m sample,
+    /// and at |τ| = 0.825 m, between samples, 10.567 m³. A 10.55 m³ ship is not too heavy, whichever end the
+    /// steeper sheer is at.
+    #[test]
+    fn a_floating_trim_around_a_lower_sampled_peak_is_found() {
+        let hull = v_prism_hull();
+        for (aft, fwd) in [(1.40, 1.4125), (1.4125, 1.40)] {
+            let deck: Vec<Vec3> = [(0.0, aft), (5.0, 1.0), (L, fwd)]
+                .into_iter()
+                .flat_map(|(x, z)| [-2.0, 2.0].map(|y| Vec3::new(x, y, z + M)))
+                .collect();
+            let p = Particulars {
+                displacement_t: 10.55,
+                target_volume: 10.55,
+                ..barge_particulars(1.0)
+            };
+            let res = compute_with_deck_edge(&hull, &p, &FloodableOptions::default(), &deck);
+            assert!(res.is_ok(), "sheer {aft}/{fwd}: {:?}", res.err());
+        }
     }
 
     /// A margin line dipping close to the keel at one end (z = 0.2 + 0.18 x) makes the fine trim step small;
@@ -1335,7 +1439,7 @@ mod tests {
 
     /// With both ends of the hull dry under a waterline, a compartment holding all the water spans only the
     /// wet part, the same at either end: dry [0, 2] and [4, 6] m around 1 m³ in each of [2, 3] and [3, 4] m
-    /// (centroids 2.5 and 3.5 m) gives [2, 4] m.
+    /// (sectional area linear 0 → 2 → 0 m², centroids 8/3 and 10/3 m) gives [2, 4] m.
     #[test]
     fn a_compartment_stops_at_the_water_at_both_dry_ends() {
         let cum = Cumulative::new(
@@ -1911,7 +2015,8 @@ mod tests {
             .collect()
     }
 
-    /// Every permeability's label stays inside the 600 px chart, however many curves: 48 of them on the barge
+    /// Every permeability's label stays beside the plot, between 10 px under its top (46 px) and 4 px under its
+    /// base (406 px), clear of the profile band and of each other, however many curves: 48 of them on the barge
     /// at 0.8 m all have points.
     #[test]
     fn every_permeability_label_stays_inside_the_chart() {
@@ -1933,9 +2038,10 @@ mod tests {
             .collect();
         assert_eq!(labels.len(), 48);
         assert!(
-            labels.iter().all(|&y| (40.0..=600.0).contains(&y)),
+            labels.iter().all(|&y| (55.95..=410.05).contains(&y)),
             "{labels:?}"
         );
+        assert!(labels.windows(2).all(|w| w[1] > w[0]), "{labels:?}");
     }
 
     /// A side deck above the centreline profile is drawn inside the profile band (y 450 to 560 px): a profile
