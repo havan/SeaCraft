@@ -86,10 +86,17 @@ impl AnalysisView {
         )
     }
 
-    /// Localized view tab label.
+    /// Localized view tab label: views that are not shown take a short name where the full one would
+    /// wrap the tab row in a narrow drawer.
     pub fn tab_label_tr(self, shown: bool, tr: seacraft_core::i18n::Tr) -> &'static str {
         match self {
             AnalysisView::Heel if !shown => tr.s(seacraft_core::i18n::Key::AnalysisViewHeelShort),
+            AnalysisView::Floodable if !shown => {
+                tr.s(seacraft_core::i18n::Key::AnalysisViewFloodableShort)
+            }
+            AnalysisView::Plates if !shown => {
+                tr.s(seacraft_core::i18n::Key::AnalysisViewPlatesShort)
+            }
             _ => self.label_tr(tr),
         }
     }
