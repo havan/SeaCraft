@@ -240,6 +240,24 @@ pub const WINDAGE_TEXT_SELECTED: Color32 = Color32::from_rgb(220, 255, 230);
 /// dragged.
 pub const FLOOD_BULKHEAD: Color32 = Color32::from_rgb(0xb8, 0xc4, 0xd0);
 pub const FLOOD_BULKHEAD_ACTIVE: Color32 = Color32::from_rgb(0xff, 0xd0, 0x60);
+/// One floodable length curve per permeability, in order.
+pub const FLOOD_CURVES: [Color32; 4] = [
+    PLOT_SERIES[0],
+    PLOT_SERIES[2],
+    PLOT_SERIES[4],
+    PLOT_SERIES[5],
+];
+/// The permissible length curve (factor × the first curve), drawn dashed.
+pub const FLOOD_PERMISSIBLE: Color32 = Color32::from_rgb(0x9c, 0xc8, 0xf4);
+/// The margin line under the deck edge, drawn dashed in the profile band.
+pub const FLOOD_MARGIN: Color32 = Color32::from_rgb(0xe0, 0x5c, 0x5c);
+/// The hull's centreline profile.
+pub const FLOOD_PROFILE: Color32 = Color32::from_rgb(0x8e, 0x9e, 0xae);
+/// A compartment's triangle, by its verdict: within, over, not judged.
+pub const FLOOD_WITHIN_FILL: Color32 = Color32::from_rgba_unmultiplied_const(0x5a, 0xd0, 0x6a, 40);
+pub const FLOOD_OVER_FILL: Color32 = Color32::from_rgba_unmultiplied_const(0xe0, 0x5c, 0x5c, 48);
+pub const FLOOD_NOT_JUDGED_FILL: Color32 =
+    Color32::from_rgba_unmultiplied_const(0xe8, 0x9d, 0x3a, 32);
 /// Dock highlights of the row selected in a viewport.
 pub const HIGHLIGHT_TANK: Color32 = TANK_EDGE;
 pub const HIGHLIGHT_COMPARTMENT: Color32 = FLOODED_EDGE;

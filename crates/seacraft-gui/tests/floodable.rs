@@ -374,9 +374,18 @@ fn text_at(out: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
 fn interactive(settings: Option<FloodableSettings>) -> (egui::Context, App, Clock) {
     let (ctx, mut app, _) = shown();
     app.project_mut_for_test().floodable = settings;
+    // Every job ended, so no result lands between finding a widget and clicking it (it could move).
     let mut clock = Clock(10.0);
-    clock.frame(&ctx, &mut app, Vec::new());
-    clock.frame(&ctx, &mut app, Vec::new());
+    let mut idle = 0;
+    for _ in 0..1500 {
+        clock.frame(&ctx, &mut app, Vec::new());
+        idle = if app.jobs_busy() { 0 } else { idle + 1 };
+        if idle >= 5 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(idle >= 5, "the jobs never settled");
     (ctx, app, clock)
 }
 
@@ -512,4 +521,119 @@ fn export_is_disabled_while_stale() {
         "{:?}",
         texts(&out)
     );
+}
+
+// ---- 5: the plot -------------------------------------------------------------
+
+/// Every filled path's colour and points, with the alpha of every stroked path or segment inside `rect`.
+struct Painted {
+    fills: Vec<(egui::Color32, Vec<egui::Pos2>)>,
+    stroke_alpha: u32,
+}
+
+fn painted(out: &egui::FullOutput, rect: egui::Rect) -> Painted {
+    fn walk(shape: &egui::Shape, rect: egui::Rect, p: &mut Painted) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, rect, p)),
+            egui::Shape::Path(path) => {
+                if path.points.iter().all(|q| rect.expand(2.0).contains(*q)) {
+                    if path.fill != egui::Color32::TRANSPARENT {
+                        p.fills.push((path.fill, path.points.clone()));
+                    }
+                    if let egui::epaint::ColorMode::Solid(c) = path.stroke.color {
+                        p.stroke_alpha += c.a() as u32;
+                    }
+                }
+            }
+            egui::Shape::LineSegment { points, stroke }
+                if points.iter().all(|q| rect.expand(2.0).contains(*q)) =>
+            {
+                p.stroke_alpha += stroke.color.a() as u32;
+            }
+            _ => {}
+        }
+    }
+    let mut p = Painted {
+        fills: Vec::new(),
+        stroke_alpha: 0,
+    };
+    for clipped in &out.shapes {
+        walk(&clipped.shape, rect, &mut p);
+    }
+    p
+}
+
+#[test]
+fn the_plot_draws_curves_and_legend() {
+    let (_ctx, app, out) = shown();
+    assert!(app.floodable_drawn().is_some(), "the plot was drawn");
+    for label in [
+        "μ = 0.60",
+        "μ = 0.85",
+        "μ = 0.95",
+        "Floodable length (m)",
+        "x (m)",
+        "Margin line",
+    ] {
+        assert!(drawn(&out, label), "{label}: {:?}", texts(&out));
+    }
+}
+
+#[test]
+fn a_stale_plot_is_dimmed() {
+    let (ctx, mut app, _) = shown();
+    let out = frame(&ctx, &mut app, Vec::new());
+    let rect = app.floodable_drawn().unwrap().rect;
+    let current = painted(&out, rect).stroke_alpha;
+    let mut state = app.floodable_state().clone();
+    state.auto_recalculate = false;
+    app.set_floodable_state(state);
+    let p = app.surface().unwrap().points[10].p;
+    app.move_point(10, p + Vec3::new(0.0, 0.0, 0.05)).unwrap();
+    let out = frame(&ctx, &mut app, Vec::new());
+    let stale = painted(&out, app.floodable_drawn().unwrap().rect).stroke_alpha;
+    assert!(current > 0);
+    assert!(stale < current, "{stale} not below {current}");
+}
+
+#[test]
+fn triangles_follow_the_verdict() {
+    let (ctx, mut app, _) = shown();
+    app.project_mut_for_test().floodable = layout(|s| {
+        s.options.permeabilities = vec![0.85];
+        s.options.factor = Some(0.5);
+        s.options.bulkheads = vec![5.5, 6.5];
+    });
+    let out = wait_current(&ctx, &mut app);
+    let (res, _) = app.floodable_shown().unwrap();
+    let verdicts: Vec<_> = res.curves[0].checks.iter().map(|c| c.passed).collect();
+    assert!(
+        verdicts.contains(&Some(true)) && verdicts.contains(&Some(false)),
+        "{verdicts:?}"
+    );
+    let fills = painted(&out, app.floodable_drawn().unwrap().rect).fills;
+    let has = |c: egui::Color32| fills.iter().any(|(f, _)| *f == c);
+    assert!(has(seacraft_gui::theme::FLOOD_WITHIN_FILL));
+    assert!(has(seacraft_gui::theme::FLOOD_OVER_FILL));
+}
+
+#[test]
+fn an_over_length_triangle_fits_the_plot() {
+    let (ctx, mut app, _) = shown();
+    app.project_mut_for_test().floodable = layout(|s| s.options.bulkheads = vec![6.0]);
+    let out = frame(&ctx, &mut app, Vec::new());
+    let (res, _) = app.floodable_shown().unwrap();
+    assert!(res.curves[0].checks.iter().any(|c| c.passed == Some(false)));
+    let rect = app.floodable_drawn().unwrap().rect;
+    let fills = painted(&out, egui::Rect::EVERYTHING).fills;
+    let over: Vec<_> = fills
+        .iter()
+        .filter(|(f, _)| *f == seacraft_gui::theme::FLOOD_OVER_FILL)
+        .collect();
+    assert!(!over.is_empty());
+    for (_, pts) in over {
+        for q in pts {
+            assert!(rect.expand(0.5).contains(*q), "{q:?} outside {rect:?}");
+        }
+    }
 }

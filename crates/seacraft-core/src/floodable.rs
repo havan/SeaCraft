@@ -1170,7 +1170,7 @@ pub fn svg_tr(res: &FloodableResult, title: &str, tr: crate::i18n::Tr) -> String
 }
 
 /// The lowest margin point at each x, so a deck edge read on both sides draws one line.
-fn margin_profile(margin: &[[f64; 2]]) -> Vec<[f64; 2]> {
+pub fn margin_profile(margin: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let mut out: Vec<[f64; 2]> = Vec::new();
     for &p in margin {
         match out.last_mut() {

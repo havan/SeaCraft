@@ -1283,6 +1283,8 @@ pub struct App {
     floodable_result_rev: u64,
     /// One-shot manual recalculation of this key (Recalculate or F5), kept while an older job runs.
     floodable_recalc_for: Option<u64>,
+    /// Where the Floodable length plot was last drawn (tests pick on it).
+    floodable_drawn: Option<crate::floodable_view::PlotResponse>,
     /// The Analysis menu's views (hydrostatic table, Bonjean, offsets, trim
     /// scan, plate development): inputs, results and jobs.
     analysis: crate::analysis_views::AnalysisViews,
@@ -1652,6 +1654,7 @@ impl App {
             floodable_track: Track::default(),
             floodable_result_rev: 0,
             floodable_recalc_for: None,
+            floodable_drawn: None,
             analysis: Default::default(),
             hydro_rev: 0,
             project_rev: 0,
@@ -5894,6 +5897,11 @@ impl App {
         self.floodable_result_rev
     }
 
+    /// Where the Floodable length plot was last drawn, and how it maps to the model (tests).
+    pub fn floodable_drawn(&self) -> Option<crate::floodable_view::PlotResponse> {
+        self.floodable_drawn
+    }
+
     /// A floodable length job is running.
     pub fn floodable_busy(&self) -> bool {
         self.floodable_track.busy()
@@ -7088,6 +7096,7 @@ impl App {
             || self.waves_track.busy()
             || self.wave_drag_track.busy()
             || self.raos_track.busy()
+            || self.floodable_track.busy()
             || self.analysis.busy()
     }
 
@@ -11421,13 +11430,14 @@ impl App {
         let mut state = std::mem::take(&mut self.floodable_view);
         let tr = self.tr();
         let mut actions = Vec::new();
+        let mut drawn = None;
         egui::Panel::bottom("analysis_drawer")
             .resizable(true)
             .default_size((window * 0.42).round())
             .size_range(160.0..=(window * 0.8).round())
             .show(ui, |ui| {
                 ui.set_min_height(ui.available_height());
-                actions = crate::floodable_view::show(
+                (actions, drawn) = crate::floodable_view::show(
                     ui,
                     &mut state,
                     FloodablePanel {
@@ -11445,6 +11455,7 @@ impl App {
                 );
             });
         self.floodable_view = state;
+        self.floodable_drawn = drawn;
         let mut edited = false;
         for action in actions {
             match action {

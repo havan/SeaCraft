@@ -55,6 +55,9 @@ impl Default for FloodableViewState {
 pub struct BulkheadDrag {
     pub index: usize,
     pub preview: Vec<f64>,
+    /// The length axis's top when the drag began: kept until the release, so the plot does not rescale
+    /// under the pointer.
+    pub length_top: f64,
 }
 
 /// What the view asked for, applied by the App after the panel.
@@ -104,14 +107,15 @@ pub struct FloodablePanel<'a> {
     pub hull_ends: Option<(f64, f64)>,
 }
 
-/// Draw the view. Returns every action the user took this frame, in order.
+/// Draw the view. Returns every action the user took this frame, in order, and where the plot was drawn.
 pub fn show(
     ui: &mut egui::Ui,
     state: &mut FloodableViewState,
     p: FloodablePanel<'_>,
     tr: Tr,
-) -> Vec<FloodableAction> {
+) -> (Vec<FloodableAction>, Option<PlotResponse>) {
     let mut actions = Vec::new();
+    let mut plot = None;
     ui.horizontal_wrapped(|ui| {
         for other in AnalysisView::ALL {
             let shown = other == AnalysisView::Floodable;
@@ -204,7 +208,7 @@ pub fn show(
         ui.colored_label(theme::FAIL, format!("⚠ {msg}"));
     }
     let Some(res) = p.shown else {
-        return actions;
+        return (actions, plot);
     };
     ui.scope(|ui| {
         if p.stale {
@@ -216,10 +220,376 @@ pub fn show(
         if res.curves.iter().all(|c| c.points.is_empty()) {
             return;
         }
+        plot = Some(draw_plot(ui, res, state, tr));
         results(ui, res, tr);
     });
-    actions
+    (actions, plot)
 }
+
+/// Model x and lengths to the plot's screen, and back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlotTransform {
+    /// Model x at the left and right of the plot area.
+    pub x_min: f64,
+    pub x_max: f64,
+    pub left: f32,
+    pub right: f32,
+    /// The length axis: 0 at `base`, `length_top` at `top`.
+    pub length_top: f64,
+    pub top: f32,
+    pub base: f32,
+}
+
+impl PlotTransform {
+    pub fn x_to_screen(&self, x: f64) -> f32 {
+        self.left + ((x - self.x_min) / (self.x_max - self.x_min)) as f32 * (self.right - self.left)
+    }
+
+    pub fn screen_to_x(&self, sx: f32) -> f64 {
+        self.x_min
+            + f64::from((sx - self.left) / (self.right - self.left)) * (self.x_max - self.x_min)
+    }
+
+    pub fn length_to_screen(&self, l: f64) -> f32 {
+        self.base - (l / self.length_top) as f32 * (self.base - self.top)
+    }
+
+    /// Metres of model x per screen point.
+    pub fn m_per_point(&self) -> f64 {
+        (self.x_max - self.x_min) / f64::from(self.right - self.left)
+    }
+}
+
+/// Where the plot was drawn this frame: its area, its mapping and the bulkhead under the pointer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlotResponse {
+    pub rect: egui::Rect,
+    pub to_screen: PlotTransform,
+    pub hovered_bulkhead: Option<usize>,
+}
+
+/// A grid step of 1, 2 or 5 times a power of ten near `raw`.
+fn nice_step(raw: f64) -> f64 {
+    let mag = 10f64.powf(raw.max(1e-9).log10().floor());
+    let r = raw / mag;
+    mag * if r <= 1.0 {
+        1.0
+    } else if r <= 2.0 {
+        2.0
+    } else if r <= 5.0 {
+        5.0
+    } else {
+        10.0
+    }
+}
+
+/// The ticks from `lo` to `hi` at `step`, a bounded number of them.
+fn ticks(lo: f64, hi: f64, step: f64) -> impl Iterator<Item = f64> {
+    let first = (lo / step).ceil();
+    (0..200)
+        .map(move |i| (first + f64::from(i)) * step)
+        .take_while(move |v| *v <= hi + 1e-9)
+}
+
+/// The top of the length axis: every curve point and every compartment fits under it.
+pub fn length_top(res: &FloodableResult) -> f64 {
+    let checks = res.curves.first().map_or(&[][..], |c| &c.checks[..]);
+    let longest = res
+        .curves
+        .iter()
+        .flat_map(|c| c.points.iter().map(|p| p.length))
+        .chain(checks.iter().map(|c| c.length))
+        .fold(0.0, f64::max)
+        .max(1e-3);
+    1.08 * longest
+}
+
+/// The bulkheads drawn: those of a drag in progress, else the judged ones.
+fn drawn_bulkheads(res: &FloodableResult, state: &FloodableViewState) -> Vec<f64> {
+    if let Some(d) = &state.drag {
+        return d.preview.clone();
+    }
+    // The judged compartments' inner bounds are the bulkheads inside the hull.
+    res.curves.first().map_or_else(Vec::new, |c| {
+        c.checks.iter().skip(1).map(|k| k.x_aft).collect()
+    })
+}
+
+/// The plot: the curves, the permissible curve and the compartments' triangles over the hull's profile and
+/// margin line, all against model x, with the bulkheads as verticals across both.
+fn draw_plot(
+    ui: &mut egui::Ui,
+    res: &FloodableResult,
+    state: &FloodableViewState,
+    tr: Tr,
+) -> PlotResponse {
+    let width = ui.available_width().max(200.0);
+    let height = (ui.available_height() * 0.62).clamp(180.0, 380.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let font = egui::FontId::proportional(theme::SMALL_SIZE);
+    let plot = egui::Rect::from_min_max(
+        rect.min + egui::vec2(52.0, 22.0),
+        rect.max - egui::vec2(14.0, 30.0),
+    );
+    // The upper band holds the curves; the lower fifth the hull's profile and the margin line.
+    let profile_h = (plot.height() * 0.2).max(30.0);
+    let base = plot.bottom() - profile_h - 8.0;
+    let span = (res.hull_x_fwd - res.hull_x_aft).max(1e-6);
+    let pad = 0.02 * span;
+    let length_top = match &state.drag {
+        Some(d) if d.length_top > 0.0 => d.length_top,
+        _ => length_top(res),
+    };
+    let t = PlotTransform {
+        x_min: res.hull_x_aft - pad,
+        x_max: res.hull_x_fwd + pad,
+        left: plot.left(),
+        right: plot.right(),
+        length_top,
+        top: plot.top(),
+        base,
+    };
+
+    // Grid and axes.
+    let grid = egui::Stroke::new(1.0, theme::PLOT_GRID);
+    let x_step = nice_step(span / 10.0);
+    for x in ticks(t.x_min, t.x_max, x_step) {
+        let sx = t.x_to_screen(x);
+        painter.line_segment(
+            [egui::pos2(sx, plot.top()), egui::pos2(sx, plot.bottom())],
+            grid,
+        );
+        painter.text(
+            egui::pos2(sx, plot.bottom() + 3.0),
+            egui::Align2::CENTER_TOP,
+            format!("{x:.0}"),
+            font.clone(),
+            theme::PLOT_TEXT,
+        );
+    }
+    let l_step = nice_step(length_top / 5.0);
+    for l in ticks(0.0, length_top, l_step) {
+        let sy = t.length_to_screen(l);
+        painter.line_segment(
+            [egui::pos2(plot.left(), sy), egui::pos2(plot.right(), sy)],
+            grid,
+        );
+        painter.text(
+            egui::pos2(plot.left() - 4.0, sy),
+            egui::Align2::RIGHT_CENTER,
+            format!("{l:.0}"),
+            font.clone(),
+            theme::PLOT_TEXT,
+        );
+    }
+    let axis = egui::Stroke::new(1.0, theme::PLOT_AXIS);
+    painter.line_segment(
+        [
+            egui::pos2(plot.left(), base),
+            egui::pos2(plot.right(), base),
+        ],
+        axis,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(plot.left(), plot.top()),
+            egui::pos2(plot.left(), base),
+        ],
+        axis,
+    );
+    painter.text(
+        egui::pos2(plot.right(), plot.bottom() + 15.0),
+        egui::Align2::RIGHT_TOP,
+        tr.s(Key::FloodablePlotXAxis),
+        font.clone(),
+        theme::PLOT_TEXT,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 4.0, rect.top() + 3.0),
+        egui::Align2::LEFT_TOP,
+        tr.s(Key::FloodableSvgLengthAxis),
+        font.clone(),
+        theme::PLOT_TEXT,
+    );
+
+    // The profile band: hull and margin line, z scaled to fit.
+    let margin = floodable::margin_profile(&res.margin_line);
+    let zs = res.profile.iter().flatten().chain(&margin).map(|p| p[1]);
+    let (z_lo, z_hi) = zs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), z| {
+        (lo.min(z), hi.max(z))
+    });
+    if z_lo < z_hi {
+        let band_top = base + 8.0;
+        let band_bottom = plot.bottom();
+        let sz =
+            |z: f64| band_bottom - ((z - z_lo) / (z_hi - z_lo)) as f32 * (band_bottom - band_top);
+        let to = |p: &[f64; 2]| egui::pos2(t.x_to_screen(p[0]), sz(p[1]));
+        for line in &res.profile {
+            let pts: Vec<egui::Pos2> = line.iter().map(to).collect();
+            painter.add(egui::Shape::line(
+                pts,
+                egui::Stroke::new(1.0, theme::FLOOD_PROFILE),
+            ));
+        }
+        let pts: Vec<egui::Pos2> = margin.iter().map(to).collect();
+        painter.add(egui::Shape::dashed_line(
+            &pts,
+            egui::Stroke::new(1.0, theme::FLOOD_MARGIN),
+            5.0,
+            3.0,
+        ));
+    }
+
+    // The compartments' triangles, under the curves.
+    if let Some(curve) = res.curves.first() {
+        for k in &curve.checks {
+            let fill = match k.passed {
+                Some(true) => theme::FLOOD_WITHIN_FILL,
+                Some(false) => theme::FLOOD_OVER_FILL,
+                None => theme::FLOOD_NOT_JUDGED_FILL,
+            };
+            let edge = match k.passed {
+                Some(true) => theme::OK,
+                Some(false) => theme::FAIL,
+                None => theme::WARN,
+            };
+            let pts = vec![
+                egui::pos2(t.x_to_screen(k.x_aft), base),
+                egui::pos2(
+                    t.x_to_screen(0.5 * (k.x_aft + k.x_fwd)),
+                    t.length_to_screen(k.length),
+                ),
+                egui::pos2(t.x_to_screen(k.x_fwd), base),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                pts,
+                fill,
+                egui::Stroke::new(1.0, edge.gamma_multiply(0.7)),
+            ));
+        }
+    }
+
+    // The curves, the permissible curve and the legend.
+    let to_curve = |x: f64, l: f64| egui::pos2(t.x_to_screen(x), t.length_to_screen(l));
+    let mut legend_x = plot.left() + 6.0;
+    let legend_y = rect.top() + 3.0;
+    let mut legend = |text: String, colour: egui::Color32| {
+        let at = egui::pos2(legend_x.max(rect.left() + 150.0), legend_y);
+        let r = painter.text(at, egui::Align2::LEFT_TOP, text, font.clone(), colour);
+        legend_x = r.right() + 14.0;
+    };
+    for (i, c) in res.curves.iter().enumerate() {
+        let colour = theme::FLOOD_CURVES[i % theme::FLOOD_CURVES.len()];
+        let pts: Vec<egui::Pos2> = c
+            .points
+            .iter()
+            .map(|p| to_curve(p.x_mid, p.length))
+            .collect();
+        painter.add(egui::Shape::line(pts, egui::Stroke::new(1.6, colour)));
+        let mu = format!("{:.2}", c.permeability);
+        let key = if i == 0 && !c.checks.is_empty() {
+            Key::FloodablePlotMuJudged
+        } else {
+            Key::FloodablePlotMu
+        };
+        legend(tr.fmt(key, &[("mu", &mu)]), colour);
+    }
+    if let (Some(f), Some(first)) = (res.factor, res.curves.first()) {
+        let pts: Vec<egui::Pos2> = first
+            .points
+            .iter()
+            .map(|p| to_curve(p.x_mid, f * p.length))
+            .collect();
+        painter.add(egui::Shape::dashed_line(
+            &pts,
+            egui::Stroke::new(1.2, theme::FLOOD_PERMISSIBLE),
+            6.0,
+            4.0,
+        ));
+        legend(
+            tr.fmt(
+                Key::FloodableSvgPermissible,
+                &[
+                    ("factor", &format!("{f:.2}")),
+                    ("mu", &format!("{:.2}", first.permeability)),
+                ],
+            ),
+            theme::FLOOD_PERMISSIBLE,
+        );
+    }
+    legend(
+        tr.s(Key::FloodableSvgMarginLine).to_owned(),
+        theme::FLOOD_MARGIN,
+    );
+
+    // The bulkheads, across both bands.
+    let bulkheads = drawn_bulkheads(res, state);
+    let pointer = response.hover_pos();
+    let hovered_bulkhead = pointer.and_then(|p| {
+        bulkheads
+            .iter()
+            .enumerate()
+            .filter(|(_, &x)| x > res.hull_x_aft && x < res.hull_x_fwd)
+            .map(|(i, &x)| (i, (t.x_to_screen(x) - p.x).abs()))
+            .filter(|(_, d)| *d <= BULKHEAD_GRAB_POINTS)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    });
+    for (i, &x) in bulkheads.iter().enumerate() {
+        if !(x > res.hull_x_aft && x < res.hull_x_fwd) {
+            continue;
+        }
+        let active = state.selected == Some(i)
+            || state.drag.as_ref().is_some_and(|d| d.index == i)
+            || hovered_bulkhead == Some(i);
+        let (colour, width) = if active {
+            (theme::FLOOD_BULKHEAD_ACTIVE, 2.0)
+        } else {
+            (theme::FLOOD_BULKHEAD, 1.2)
+        };
+        let sx = t.x_to_screen(x);
+        painter.line_segment(
+            [egui::pos2(sx, plot.top()), egui::pos2(sx, plot.bottom())],
+            egui::Stroke::new(width, colour),
+        );
+    }
+
+    // A curve's value under the pointer.
+    if let Some(p) = pointer.filter(|p| plot.contains(*p) && hovered_bulkhead.is_none()) {
+        let x = t.screen_to_x(p.x);
+        let near = res.curves.iter().filter_map(|c| {
+            let l = floodable::floodable_at(c, x)?;
+            let d = (t.length_to_screen(l) - p.y).abs();
+            (d <= 6.0).then_some((c.permeability, l, d))
+        });
+        if let Some((mu, l, _)) = near.min_by(|a, b| a.2.total_cmp(&b.2)) {
+            painter.text(
+                p + egui::vec2(10.0, -14.0),
+                egui::Align2::LEFT_BOTTOM,
+                tr.fmt(
+                    Key::FloodablePlotHover,
+                    &[
+                        ("x", &format!("{x:.2}")),
+                        ("length", &format!("{l:.2}")),
+                        ("mu", &format!("{mu:.2}")),
+                    ],
+                ),
+                font.clone(),
+                theme::TEXT_PRIMARY,
+            );
+        }
+    }
+
+    PlotResponse {
+        rect,
+        to_screen: t,
+        hovered_bulkhead,
+    }
+}
+
+/// How near (points) the pointer must be to a bulkhead's line to take hold of it.
+pub const BULKHEAD_GRAB_POINTS: f32 = 6.0;
 
 /// The smallest gap the view leaves between two bulkheads, or a bulkhead and a hull end (m).
 pub const MIN_GAP_M: f64 = 0.01;
