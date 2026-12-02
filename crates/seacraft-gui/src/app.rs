@@ -11658,6 +11658,7 @@ impl App {
         self.heel.grab = None;
         self.heel_recalc_for = None;
         self.floodable_view.drag = None;
+        self.floodable_view.selected = None;
         self.floodable_recalc_for = None;
     }
 

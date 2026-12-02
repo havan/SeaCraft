@@ -586,6 +586,7 @@
   "floodable.view.remove": "Remove from project",
   "floodable.view.remove_bulkhead_tip": "Remove this bulkhead",
   "floodable.view.remove_tip": "Take the floodable length layout out of the project file (Undo puts it back)",
+  "floodable.view.stale_failed": "out of date — cannot recompute (see below)",
   "floodable.view.stale_manual": "out of date — Recalculate (F5)",
   "floodable.view.stale_recomputing": "out of date — recomputing",
   "floodable.warn.bulkhead_outside": "the bulkhead at x = {x} m lies outside the hull and is left out of the check",

@@ -278,6 +278,23 @@ fn empty_curves_are_not_a_plot() {
         texts(&out)
     );
     assert!(!drawn(&out, "Permissible"), "no table: {:?}", texts(&out));
+    // Nothing to export or copy: an empty plot or a table of unjudged rows would pass as a result.
+    let mut clock = Clock(20.0);
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    for label in ["Export SVG…", "Copy CSV"] {
+        let at = text_at(&out, label).unwrap_or_else(|| panic!("{label}: {:?}", texts(&out)));
+        clock.click(&ctx, &mut app, at.center());
+    }
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    assert!(
+        !drawn(&out, "Save the floodable length plot"),
+        "no export dialog"
+    );
+    assert!(
+        out.platform_output.commands.is_empty(),
+        "nothing copied: {:?}",
+        out.platform_output.commands
+    );
 }
 
 // ---- 4b: the layout's inputs, as undoable project edits -------------------
@@ -855,4 +872,61 @@ fn too_close_saved_bulkheads_do_not_panic() {
         clock.drag(&ctx, &mut app, from, dx);
         assert_eq!(bulkheads(&app), xs, "drag {i} by {dx}");
     }
+}
+
+// ---- final review fixes ------------------------------------------------------
+
+#[test]
+fn delete_away_from_the_plot_does_nothing() {
+    let (ctx, mut app, mut clock, xs) = two_bulkheads();
+    let on = on_bulkhead(&app, xs[0]);
+    clock.click(&ctx, &mut app, on);
+    assert_eq!(app.floodable_state().selected, Some(0));
+    // The pointer over the 3D viewport, far from the drawer.
+    clock.frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::PointerMoved(egui::pos2(500.0, 200.0))],
+    );
+    clock.frame(&ctx, &mut app, vec![key(egui::Key::Delete, true)]);
+    clock.frame(&ctx, &mut app, vec![key(egui::Key::Delete, false)]);
+    assert_eq!(bulkheads(&app), xs.to_vec(), "Delete away from the plot");
+    // Back over the plot, it removes the selected bulkhead.
+    clock.frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::PointerMoved(on + egui::vec2(30.0, 0.0))],
+    );
+    clock.frame(&ctx, &mut app, vec![key(egui::Key::Delete, true)]);
+    clock.frame(&ctx, &mut app, vec![key(egui::Key::Delete, false)]);
+    assert_eq!(bulkheads(&app), vec![xs[1]]);
+}
+
+#[test]
+fn closing_the_view_clears_the_selection() {
+    let (ctx, mut app, mut clock, xs) = two_bulkheads();
+    let on = on_bulkhead(&app, xs[1]);
+    clock.click(&ctx, &mut app, on);
+    assert_eq!(app.floodable_state().selected, Some(1));
+    app.set_floodable_view_open(false);
+    assert_eq!(app.floodable_state().selected, None);
+}
+
+#[test]
+fn a_failed_recompute_does_not_say_recomputing() {
+    let (ctx, mut app, _) = shown();
+    app.project_mut_for_test().floodable = layout(|s| s.condition = Some("Gone".into()));
+    // The recompute fails at once (no such condition); its message is drawn under the status row.
+    let out = wait_drawn(&ctx, &mut app, "no loading condition `Gone`");
+    assert!(
+        app.floodable_shown().is_some(),
+        "the old curves stay, dimmed"
+    );
+    assert!(!app.floodable_busy());
+    assert!(
+        !drawn(&out, "recomputing"),
+        "nothing runs: {:?}",
+        texts(&out)
+    );
+    assert!(drawn(&out, "out of date"), "{:?}", texts(&out));
 }

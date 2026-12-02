@@ -586,6 +586,7 @@
   "floodable.view.remove": "Projeden kaldır",
   "floodable.view.remove_bulkhead_tip": "Bu perdeyi kaldır",
   "floodable.view.remove_tip": "Su alabilir boy düzenini proje dosyasından çıkar (Geri al geri getirir)",
+  "floodable.view.stale_failed": "güncel değil — yeniden hesaplanamıyor (aşağıya bakın)",
   "floodable.view.stale_manual": "güncel değil — Yeniden hesapla (F5)",
   "floodable.view.stale_recomputing": "güncel değil — yeniden hesaplanıyor",
   "floodable.warn.bulkhead_outside": "x = {x} m’deki perde teknenin dışında; denetime katılmadı",

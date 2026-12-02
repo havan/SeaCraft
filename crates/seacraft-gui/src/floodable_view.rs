@@ -160,9 +160,13 @@ pub fn show(
         {
             actions.push(FloodableAction::Recalculate);
         }
+        // Curves with no point are no plot and judge nothing: neither is exported nor copied as a result.
+        let has_curves = p
+            .shown
+            .is_some_and(|r| r.curves.iter().any(|c| !c.points.is_empty()));
         if ui
             .add_enabled(
-                p.current,
+                p.current && has_curves,
                 egui::Button::new(tr.s(Key::FloodableViewExportSvg)),
             )
             .on_hover_text(tr.s(Key::FloodableViewExportSvgTip))
@@ -175,7 +179,10 @@ pub fn show(
             .and_then(|r| r.curves.first())
             .is_some_and(|c| !c.checks.is_empty());
         if ui
-            .add_enabled(has_table, egui::Button::new(tr.s(Key::AnalysisBtnCopyCsv)))
+            .add_enabled(
+                has_curves && has_table,
+                egui::Button::new(tr.s(Key::AnalysisBtnCopyCsv)),
+            )
             .clicked()
         {
             actions.push(FloodableAction::CopyCsv);
@@ -192,7 +199,10 @@ pub fn show(
             ui.spinner();
         }
         if p.stale && p.shown.is_some() {
-            let (text, colour) = if p.busy || state.auto_recalculate {
+            let (text, colour) = if p.failure.is_some() && !p.busy {
+                // Nothing runs: the current inputs failed (the message is under this row).
+                (tr.s(Key::FloodableViewStaleFailed), theme::WARN)
+            } else if p.busy || state.auto_recalculate {
                 (tr.s(Key::FloodableViewStaleRecomputing), theme::STALE)
             } else {
                 (tr.s(Key::FloodableViewStaleManual), theme::WARN)
@@ -633,9 +643,15 @@ fn draw_plot(
             None => state.selected = None,
         }
     }
-    // Delete removes the selected bulkhead, unless a field has the keyboard.
+    // Delete removes the selected bulkhead with the pointer over the plot (as the Heel view's keys need the
+    // pointer over its drawings), unless a field has the keyboard.
+    let over_plot = ui
+        .ctx()
+        .pointer_hover_pos()
+        .is_some_and(|p| rect.contains(p));
     if let Some(i) = state.selected.filter(|&i| i < saved.len()) {
-        let delete = !ui.ctx().egui_wants_keyboard_input()
+        let delete = over_plot
+            && !ui.ctx().egui_wants_keyboard_input()
             && ui.input_mut(|inp| {
                 inp.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
                     || inp.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)

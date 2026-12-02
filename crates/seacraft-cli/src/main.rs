@@ -5086,6 +5086,8 @@ fn cmd_floodable(a: FloodableArgs, tr: Tr) -> Result<()> {
         .unwrap_or_else(|| project::sidecar_path(&a.file));
     let project = match &a.project {
         Some(path) => Some(project::Project::load(path).map_err(|e| anyhow::anyhow!("{e}"))?),
+        // Nothing reads the sidecar then, so one this version cannot read does not stop the command.
+        None if a.no_layout && a.condition.is_none() => None,
         None => project::Project::load_for_model(&a.file).map_err(|e| anyhow::anyhow!("{e}"))?,
     };
     // The saved layout is the base; each flag given replaces its field.

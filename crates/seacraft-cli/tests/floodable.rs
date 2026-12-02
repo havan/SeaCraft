@@ -395,3 +395,16 @@ fn the_table_words_the_verdict() {
         "{text}"
     );
 }
+
+/// `--no-layout` without `--condition` never needs the sidecar, so one SeaCraft cannot read (a newer version's,
+/// or a broken one) does not stop the command, as before the layout was saved there.
+#[test]
+fn no_layout_runs_beside_an_unreadable_sidecar() {
+    let dir = Scratch::new("unreadable");
+    let hull = dir.hull(Some("{ this is not json"));
+    let out = run_lang(
+        "en",
+        &["floodable", &hull, "--level", "1", "--no-layout", "--json"],
+    );
+    assert_eq!(json_of(&out)["curves"].as_array().unwrap().len(), 3);
+}
