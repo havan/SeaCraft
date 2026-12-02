@@ -691,7 +691,7 @@ fn analysis_views_and_builder_panels_render_in_turkish() {
         "Perdeler",
         "Geçirgenlikler μ",
         "Sınır hattı",
-        "Bölme faktörü",
+        "Bölmelendirme faktörü",
         "Tasarım su çekimi",
         "Otomatik yeniden hesapla",
     ] {

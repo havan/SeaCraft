@@ -14,7 +14,8 @@ see [`DISCLAIMER.md`](DISCLAIMER.md).
   righting arm view with B, G and the righting lever drawn live, on the command line (`seacraft heel`) and over MCP.
 - Loading conditions with tanks and free-surface correction; deterministic lost-buoyancy damage stability.
 - Floodable length curves for spacing watertight bulkheads, upright and free to trim, with the permissible length
-  and a bulkhead check, on the command line (`seacraft floodable`) and over MCP; not in the window yet.
+  and a bulkhead check, in the window's Floodable length view (bulkheads dragged along the plot), the design
+  report, on the command line (`seacraft floodable`) and over MCP.
 - Resistance by Holtrop-Mennen, Michell thin-ship theory and Savitsky; a hull optimiser.
 - The far-field thin-ship wave pattern behind a hull or catamaran (PNG, SVG contours, VTK), with the speed
   regime, wash height and catamaran interference: command line, MCP, the window's Wave pattern view, and the
@@ -102,10 +103,11 @@ the mesh; it is not yet profiled.
 
 ### M4: More naval architecture
 
-- [ ] Floodable length curves. Done in the core, on the command line and over MCP (`seacraft floodable`,
-  `floodable_length`), checked against a box barge's closed form and the damage solver (`docs/oracles.md` §53 to
-  §55), not against a published floodable length table. Still to come: a view in the window, a section in the
-  design report and a control-channel method.
+- [x] Floodable length curves: in the core, on the command line and over MCP (`seacraft floodable`,
+  `floodable_length`), in the window's Floodable length view with bulkheads dragged along the plot, in the design
+  report and over the control channel (`damage.floodable`), the layout saved in the project file. Checked against
+  a box barge's closed form and the damage solver (`docs/oracles.md` §53 to §55), not against a published
+  floodable length table.
 - [ ] VRML import, and edge extrusion in the GUI.
 - [x] One speed shared across the Performance tab and the Wave pattern view (resistance, waves, seakeeping).
 - [x] Grey out the resistance curve where the method does not apply: all of the Holtrop curve for a hull outside
@@ -184,7 +186,7 @@ These have no milestone and no date; the roadmap is not worked in order, and the
 | --- | --- | --- |
 | Validation | Closed-form cases and project scripts (`docs/oracles.md`) | Comparison with tank tests, trials and approved software |
 | Intact stability | Free-trim GZ, IMO A.749, IS Code weather criterion | Other criteria sets, stability booklet output |
-| Damage | Deterministic lost buoyancy; floodable length on the command line and over MCP | Probabilistic SOLAS, floodable length in the window |
+| Damage | Deterministic lost buoyancy; floodable length in the window, the report, the command line and over MCP | Probabilistic SOLAS |
 | Resistance | Holtrop-Mennen, Michell, Savitsky, within each method's range | Appendage detail, sailing yacht performance |
 | Wave pattern | Far-field thin-ship (Michell) waves, checked against Kelvin's asymptotics | A measured wave cut to compare with, the wave profile on the hull, heel and trim |
 | Small craft | None | ISO 12217-2 STIX (the formula is in a paid standard) |
@@ -196,6 +198,7 @@ These have no milestone and no date; the roadmap is not worked in order, and the
 ## Known limits
 
 - `project.set` over the control channel is not undoable.
+- The materials schedule cannot be removed from the project in the window, only by undo or `project.set`.
 - The design report names no tanks or windage items, though the weather criterion counts them.
 - The crash recovery prompt shows its time in UTC, and undo history is not recovered.
 - Clipped tank overlays are drawn at subdivision level 2.

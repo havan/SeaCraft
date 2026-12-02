@@ -41,7 +41,8 @@ crates/seacraft-core/
   src/weather.rs            IMO 2008 IS Code Part A §2.3 severe wind and rolling (weather) criterion
   src/loading.rs            loading conditions: weights, tanks (box/hull-clipped), FSM/FSC, equilibrium + IMO
   src/damage.rs             deterministic damage stability: lost buoyancy, equilibrium draft/trim/heel, residual GZ & SOLAS criteria
-  src/floodable.rs          floodable length curves by trial waterlines, permissible length, bulkhead check, SVG plot
+  src/floodable.rs          floodable length curves by trial waterlines, permissible length, bulkhead check
+                            (`recheck` re-judges saved curves on new bulkheads without re-measuring), SVG plot
   src/linesplan.rs          stations/buttocks/waterlines -> SVG/DXF/IGES + combs
   src/dxf.rs                AutoCAD 2000 (AC1015) writer (ported, see ATTRIBUTION)
   src/templates.rs          builder patterns: station moulds, profile, transom; skin deduction
@@ -56,7 +57,7 @@ crates/seacraft-core/
   src/threemf.rs            spatial-grid vertex welding + 3MF 1.3 archive writer
   src/analysis.rs           vertex normals, discrete curvature, zebra/draft/curvature
   src/raster.rs             CPU z-buffer rasterizer, 2x SSAA, waterplane depth, PNG
-  src/report.rs             design dossier: self-contained HTML5 report (particulars, lines, hydro, SAC, stability, resistance)
+  src/report.rs             design dossier: self-contained HTML5 report (particulars, lines, hydro, SAC, stability, resistance, floodable length)
   src/export.rs             OBJ (y- or z-up), binary STL, 3MF, PLY, IGES, HTML viewer
   src/resistance.rs         still-water resistance and effective power (Holtrop & Mennen 1982, Holtrop 1984)
   src/michell.rs            Michell thin-ship wave resistance (Michlet-style) for slender monohulls and catamarans
@@ -69,7 +70,7 @@ crates/seacraft-core/
   src/parametric.rs         parametric hull generator (displacement/planing/yacht) from principal dims
   src/optimize.rs           Nelder–Mead + optimize_hull: reshape Cp/LCB/L-B for least R_T at a speed, displacement held
   src/seakeeping.rs         Lewis sections; 2D heave added mass/damping by Frank close-fit panels (B7a); STF strip-theory heave & pitch RAOs (B7b)
-  src/project.rs            <model>.seacraft.json sidecar: loading conditions, compartments, damage cases, windage, report settings
+  src/project.rs            <model>.seacraft.json sidecar: loading conditions, compartments, damage cases, windage, report settings, the floodable length layout
   src/seastate.rs           irregular head seas: Bretschneider/JONSWAP spectra, significant motions, MSI (E2)
   src/io.rs                 write_atomic: temp sibling + sync + rename for every user file
   src/control_auth.rs       control-channel token (0600 file, constant-time compare) + read/write roots (ported, see ATTRIBUTION)
@@ -84,7 +85,8 @@ crates/seacraft-gui/
                             unfold) shared by the control channel and the menus
   src/model_menu.rs         Model menu items + disabled reasons, Transform/Optimise dialogs,
                             topology-tool targets (Shift+click pair, picked face), axis lock
-  src/control.rs            loopback TCP JSON-lines control channel
+  src/control.rs            loopback TCP JSON-lines control channel; slow methods (`build.*`, `stability.heel`,
+                            `damage.floodable`) are answered by a worker thread
   src/camera.rs             ViewKind, Camera, ViewTransform, Ray
   src/render.rs             viewport painter: grid, shading, control net, optional wave contours in Plan view
   src/waves.rs              wave-pattern settings, the off-thread computations (field and readouts at one
@@ -92,6 +94,8 @@ crates/seacraft-gui/
   src/wave_view.rs          the Wave pattern Analysis view: speed, fit banner, readouts, map, plots
   src/heel_view/mod.rs      the Heel and righting arm Analysis view: off-thread sweep and exact solve, readout,
                             trial weights, pointer and keys, GZ plot
+  src/floodable_view.rs     the Floodable length Analysis view: layout inputs, curves and triangles plot with
+                            bulkheads dragged along it, compartments table; the curves off the window thread
   src/heel_view/geometry.rs the earth frame of a heeled waterplane, hull outlines, body plan, profile, sections
   src/heel_view/draw.rs     painting the body plan and profile: water, B, G, force arrows, lever, weights
   src/gpu_hull/             the viewport hull on the GPU: vertex data, view uniforms, offscreen pipelines

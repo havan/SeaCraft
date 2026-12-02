@@ -59,14 +59,25 @@ MCP. See `docs/architecture.md`.
   line(s) while keeping it active. `ui.set` toggles viewport display switches (`shaded`, `wireframe`, `control_net`,
   `points`, `waterplane`, `volumes`, `windage`, `grid`, `orientation`, `station_focus`, `curves`, `combs`), opens
   (`true`) or closes (`false`) the Wave pattern view in the Analysis drawer with `waves` (it computes in the
-  background while open; `waves.compute` returns the numbers), sets
+  background while open; `waves.compute` returns the numbers), likewise the Heel view with `heel` and the
+  Floodable length view with `floodable`, sets
   `hidden_net` (`"dimmed"`, `"hidden"`, `"same"`) and the window's own connected editing (`connected`,
   `connected_preset`, `connected_reach_m`), which changes what a person's drag does and nothing about an agent's
   moves.
 
+* **Floodable length (`damage.floodable`, MCP `floodable_length`, `seacraft floodable`, the window's view, the
+  report section)**: the layout (loading, permeabilities, margin line, factor, bulkheads) lives in the project
+  file as `floodable`, and every front end starts from it: an argument given replaces its saved value, omitted or
+  `null` keeps it, `use_layout: false` (CLI `--no-layout`) ignores it, and nothing given is written back. Loading:
+  `displacement_t` (+ `lcg`) > `condition` > the layout's condition > the design draft, resolved after the
+  overrides. Saved bulkheads are judged leniently (one outside the hull is named, its compartment `passed: null`);
+  bulkheads given in the call must lie inside the hull (`evaluate` vs `evaluate_layout`). In the window, bulkhead
+  edits only `recheck` the stored curves; the curves are a `Track` job keyed on what they depend on, never on the
+  factor or bulkheads. The report section appears only when the project saves a layout.
+
 New MCP tools go in `tool_definitions()` in `crates/seacraft-cli/src/mcp.rs`. Document-exporting MCP
 tools (`design_report`, `export_linesplan`, `export_templates`, `export_panels`, `export_offsets_pdf`,
-`wave_pattern`, `unfold_plate`) accept optional `locale` (`"en"` | `"tr"`); keep schemas and JSON replies in
+`wave_pattern`, `unfold_plate`, `floodable_length`) accept optional `locale` (`"en"` | `"tr"`); keep schemas and JSON replies in
 English. New user-facing GUI, CLI or builder-document strings belong in `locales/en.json` and
 `locales/tr.json` via `seacraft_core::i18n::Tr` / `Key` (`docs/i18n.md`). If a skill describes the area,
 update it: `skills_name_only_real_tools` checks that each tool it names exists.
