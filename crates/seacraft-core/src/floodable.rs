@@ -199,14 +199,25 @@ pub fn validate_layout(opts: &FloodableOptions) -> Result<(), String> {
 }
 
 fn validate_check(factor: Option<f64>, bulkheads: &[f64]) -> Result<(), String> {
-    if let Some(f) = factor {
-        if !(f > 0.0 && f <= 1.0) {
-            return Err(format!("factor of subdivision {f} is outside (0, 1]"));
-        }
-    }
+    validate_factor(factor)?;
     if let Some(x) = bulkheads.iter().find(|x| !x.is_finite()) {
         return Err(format!("bulkhead at x = {x} m is not a position"));
     }
+    validate_order(bulkheads)
+}
+
+/// The factor of subdivision, when given, lies in (0, 1]: one rule for computed and saved layouts.
+fn validate_factor(factor: Option<f64>) -> Result<(), String> {
+    match factor {
+        Some(f) if !(f > 0.0 && f <= 1.0) => {
+            Err(format!("factor of subdivision {f} is outside (0, 1]"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Bulkheads increase from aft to forward, each once: one rule for computed and saved layouts.
+fn validate_order(bulkheads: &[f64]) -> Result<(), String> {
     if bulkheads.windows(2).any(|w| w[1] <= w[0]) {
         return Err("bulkhead positions must increase from aft to forward, each once".into());
     }
@@ -457,11 +468,7 @@ fn validate(opts: &FloodableOptions) -> Result<(), String> {
             opts.margin_m
         ));
     }
-    if let Some(f) = opts.factor {
-        if !(f > 0.0 && f <= 1.0) {
-            return Err(format!("factor of subdivision {f} is outside (0, 1]"));
-        }
-    }
+    validate_factor(opts.factor)?;
     if opts.stations < 11 {
         return Err(format!(
             "{} stations are too few; use at least 11",
@@ -503,10 +510,7 @@ fn validate_bulkheads(bulkheads: &[f64], x_aft: f64, x_fwd: f64) -> Result<(), S
             ));
         }
     }
-    if bulkheads.windows(2).any(|w| w[1] <= w[0]) {
-        return Err("bulkhead positions must increase from aft to forward, each once".into());
-    }
-    Ok(())
+    validate_order(bulkheads)
 }
 
 /// The compartments the bulkheads make, from the aft end of the hull to its forward end, each judged against
