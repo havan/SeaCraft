@@ -1730,7 +1730,15 @@ impl McpServer {
         if lcg.is_some() && displacement.is_none() {
             return Err(err("`lcg` needs `displacement_t`".into()));
         }
-        // The project's saved layout is the base; each field given replaces its saved value.
+        // The project's saved layout is the base; each field given replaces its saved value. A project file
+        // that failed to load has no layout to start from: say so rather than compute with the defaults.
+        if use_layout {
+            if let Some(e) = &self.project_error {
+                return Err(err(format!(
+                    "the project file failed to load: {e}; pass `use_layout: false` to compute without it"
+                )));
+            }
+        }
         let saved = if use_layout {
             self.project.floodable.clone()
         } else {
@@ -8494,6 +8502,22 @@ mod tests {
         assert_eq!(res["curves"][0]["checks"].as_array().unwrap().len(), 2);
         assert_eq!(res["factor"], 0.5);
         assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn floodable_length_refuses_a_project_that_failed_to_load() {
+        let mut s = McpServer::new();
+        s.project_error = Some("bad json".into());
+        let msg = fails(&mut s, 1, "floodable_length", json!({"level": 1}));
+        assert!(msg.contains("failed to load"), "{msg}");
+        // Leaving the layout out is the way past it.
+        let res = ok(
+            &mut s,
+            2,
+            "floodable_length",
+            json!({"level": 1, "use_layout": false}),
+        );
+        assert_eq!(res["layout"], "none", "{res}");
     }
 
     #[test]
