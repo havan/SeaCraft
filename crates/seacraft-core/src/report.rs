@@ -158,6 +158,9 @@ pub fn report_sections_with_project(opts: &ReportOptions, project: &Project) -> 
     if has_damage {
         sections.push("damage");
     }
+    if project.floodable.is_some() {
+        sections.push("floodable");
+    }
     if project.materials.is_some() {
         sections.push("materials");
     }
@@ -181,6 +184,8 @@ pub fn report_sections_with_project(opts: &ReportOptions, project: &Project) -> 
 /// - `stability`
 /// - `resistance`
 /// - `planing` (when `opts.include_planing` is true)
+/// - `loading` and `damage` (when the project has them)
+/// - `floodable` (when the project has a floodable length layout)
 /// - `materials` (when the project has a materials schedule)
 pub fn design_report(surface: &Surface, opts: &ReportOptions) -> Result<String, String> {
     design_report_with_project(surface, opts, &Project::default())
@@ -1342,6 +1347,11 @@ pub fn design_report_with_project(
         out.push_str("</section>\n\n");
     }
 
+    // ------------------------------------------------------------- 9a. Floodable length
+    if let Some(ref layout) = project.floodable {
+        write_floodable_section(&mut out, surface, &h_opts, opts, project, layout, tr);
+    }
+
     // ------------------------------------------------------------- 9b. Materials
     if let Some(ref schedule) = project.materials {
         out.push_str("<section id=\"materials\">\n");
@@ -1675,6 +1685,132 @@ pub fn design_report_with_project(
 
     out.push_str("</body>\n</html>\n");
     Ok(out)
+}
+
+/// The floodable length section: the curves at the layout's loading (else the report's draft and LCG) and the
+/// layout's bulkheads judged as text, never as a pass/fail badge. A missing condition or a hull that cannot be
+/// flooded prints the reason instead of the plot.
+fn write_floodable_section(
+    out: &mut String,
+    surface: &Surface,
+    h_opts: &HydroOptions,
+    opts: &ReportOptions,
+    project: &Project,
+    layout: &crate::floodable::FloodableSettings,
+    tr: Tr,
+) {
+    out.push_str("<section id=\"floodable\">\n");
+    let _ = writeln!(
+        out,
+        "  <h2>{}</h2>",
+        html_escape(tr.s(Key::ReportSecFloodable))
+    );
+    let warn = |out: &mut String, text: &str| {
+        let _ = writeln!(out, "  <div class=\"warn-box\">{}</div>", html_escape(text));
+    };
+    let case = project
+        .floodable_case(layout.condition.as_deref())
+        .map(|mut case| {
+            // The report's own LCG goes with its draft; a named condition keeps its own.
+            if layout.condition.is_none() {
+                case.lcg = opts.lcg_x;
+            }
+            case
+        });
+    let res = case.and_then(|case| {
+        crate::floodable::evaluate_layout(surface, h_opts, &case, &layout.options)
+    });
+    let res = match res {
+        Ok(r) => r,
+        Err(e) => {
+            warn(out, &tr.fmt(Key::ReportFlError, &[("err", &e)]));
+            out.push_str("</section>\n\n");
+            return;
+        }
+    };
+    let loading = match &layout.condition {
+        Some(name) => tr.fmt(Key::ReportFlLoadingCondition, &[("name", name)]),
+        None => tr.fmt(
+            Key::ReportFlLoadingDesign,
+            &[("draft", &fmt_num(opts.draft, 3))],
+        ),
+    };
+    let _ = writeln!(
+        out,
+        "  <p>{}</p>",
+        html_escape(&tr.fmt(
+            Key::ReportFlIntro,
+            &[
+                ("loading", &loading),
+                ("disp", &fmt_num(res.displacement_t, 3)),
+                ("lcg", &fmt_num(res.lcg, 3)),
+                ("level", &opts.level.to_string()),
+                ("margin", &fmt_num(res.margin_m, 3)),
+            ],
+        ))
+    );
+    for w in &res.warnings {
+        warn(out, &w.render(tr));
+    }
+    if res.curves.iter().all(|c| c.points.is_empty()) {
+        out.push_str("</section>\n\n");
+        return;
+    }
+    let svg = crate::floodable::svg_tr(&res, tr.s(Key::ReportFlPlotTitle), tr);
+    out.push_str("  <div class=\"svg-frame\">\n");
+    out.push_str(strip_xml_header(&svg));
+    out.push_str("  </div>\n");
+    let _ = writeln!(
+        out,
+        "  <div class=\"note-box\">{}</div>",
+        html_escape(tr.s(Key::ReportFlChecked))
+    );
+    let Some(curve) = res.curves.first().filter(|c| !c.checks.is_empty()) else {
+        let _ = writeln!(
+            out,
+            "  <p>{}</p>",
+            html_escape(tr.s(Key::ReportFlNoBulkheads))
+        );
+        out.push_str("</section>\n\n");
+        return;
+    };
+    let _ = writeln!(
+        out,
+        "  <h4>{}</h4>",
+        html_escape(&tr.fmt(
+            Key::ReportFlCaption,
+            &[
+                ("factor", &fmt_num(res.factor.unwrap_or(1.0), 2)),
+                ("mu", &fmt_num(curve.permeability, 2)),
+            ],
+        ))
+    );
+    out.push_str("  <table>\n    <thead>\n");
+    let _ = writeln!(
+        out,
+        "      <tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th class=\"text-left\">{}</th></tr>",
+        html_escape(tr.s(Key::ReportFlColAft)),
+        html_escape(tr.s(Key::ReportFlColFwd)),
+        html_escape(tr.s(Key::ReportFlColLength)),
+        html_escape(tr.s(Key::ReportFlColFloodable)),
+        html_escape(tr.s(Key::ReportFlColPermissible)),
+        html_escape(tr.s(Key::ReportFlColVerdict)),
+    );
+    out.push_str("    </thead>\n    <tbody>\n");
+    for k in &curve.checks {
+        let _ = writeln!(
+            out,
+            "      <tr class=\"fl-check\"><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"text-left\">{}</td></tr>",
+            fmt_num(k.x_aft, 3),
+            fmt_num(k.x_fwd, 3),
+            fmt_num(k.length, 3),
+            fmt_opt(k.floodable, 3),
+            fmt_opt(k.permissible, 3),
+            html_escape(&crate::floodable::verdict(k).render(tr)),
+        );
+    }
+    out.push_str("    </tbody>\n  </table>\n");
+    out.push_str("</section>\n\n");
 }
 
 fn badge_html(pass: bool, tr: Tr) -> String {
@@ -3286,5 +3422,134 @@ mod tests {
         let en = design_report_with_project(&surface, &opts, &project).expect("English report");
         assert!(en.contains("is outside 3.9-14.9"));
         assert!(en.contains("wetted transom"));
+    }
+
+    fn floodable_report(
+        settings: crate::floodable::FloodableSettings,
+        edit: impl FnOnce(&mut ReportOptions),
+    ) -> String {
+        let surface = demo::demo_hull(false);
+        let mut opts = ReportOptions::from_surface(&surface);
+        opts.level = 2;
+        edit(&mut opts);
+        let project = Project {
+            floodable: Some(settings),
+            ..Project::default()
+        };
+        design_report_with_project(&surface, &opts, &project).unwrap()
+    }
+
+    /// The `floodable` section of `html`, from its opening tag to its end.
+    fn floodable_section(html: &str) -> &str {
+        let start = html
+            .find("<section id=\"floodable\">")
+            .expect("a floodable section");
+        let end = start + html[start..].find("</section>").unwrap();
+        &html[start..end]
+    }
+
+    fn two_bulkheads() -> crate::floodable::FloodableSettings {
+        crate::floodable::FloodableSettings {
+            condition: None,
+            options: crate::floodable::FloodableOptions {
+                factor: Some(0.5),
+                bulkheads: vec![3.0, 8.0],
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn floodable_section_only_with_a_layout() {
+        let surface = demo::demo_hull(false);
+        let opts = ReportOptions::from_surface(&surface);
+        assert!(!report_sections_with_project(&opts, &Project::default()).contains(&"floodable"));
+        let project = Project {
+            floodable: Some(crate::floodable::FloodableSettings::default()),
+            ..Project::default()
+        };
+        let secs = report_sections_with_project(&opts, &project);
+        let at = secs.iter().position(|s| *s == "floodable").unwrap();
+        assert_eq!(secs[at - 1], "resistance");
+        let html = floodable_report(Default::default(), |_| {});
+        assert!(html.contains("<section id=\"floodable\">"));
+        assert_eq!(
+            html.matches("<section").count(),
+            html.matches("</section>").count()
+        );
+    }
+
+    #[test]
+    fn floodable_section_names_a_missing_condition() {
+        let html = floodable_report(
+            crate::floodable::FloodableSettings {
+                condition: Some("nope".into()),
+                ..Default::default()
+            },
+            |_| {},
+        );
+        let sec = floodable_section(&html);
+        let warn = sec.find("<div class=\"warn-box\">").expect("a warning");
+        assert!(sec[warn..].contains("nope"), "{sec}");
+        assert!(!sec.contains("<svg"));
+    }
+
+    #[test]
+    fn floodable_section_has_plot_and_table() {
+        let html = floodable_report(two_bulkheads(), |_| {});
+        let sec = floodable_section(&html);
+        assert!(sec.contains("<svg"));
+        assert!(!html.contains("<?xml"));
+        assert_eq!(sec.matches("<tr class=\"fl-check\">").count(), 3, "{sec}");
+        assert!(sec.contains("checked against"), "{sec}");
+        assert!(
+            sec.contains("within the permissible length")
+                || sec.contains("over the permissible length")
+        );
+    }
+
+    #[test]
+    fn floodable_section_without_bulkheads_says_so() {
+        let html = floodable_report(Default::default(), |_| {});
+        let sec = floodable_section(&html);
+        assert!(sec.contains("<svg"));
+        assert!(!sec.contains("fl-check"));
+        assert!(sec.contains("No bulkheads"), "{sec}");
+    }
+
+    #[test]
+    fn floodable_section_in_turkish() {
+        let html = floodable_report(two_bulkheads(), |o| o.locale = Locale::Tr);
+        let sec = floodable_section(&html);
+        assert!(sec.contains("su alabilir boy"), "{sec}");
+        assert!(sec.contains("perde") || sec.contains("Perde"), "{sec}");
+    }
+
+    #[test]
+    fn floodable_section_uses_the_report_lcg() {
+        let a = floodable_report(Default::default(), |o| o.lcg_x = Some(5.0));
+        let b = floodable_report(Default::default(), |o| o.lcg_x = Some(6.5));
+        assert_ne!(floodable_section(&a), floodable_section(&b));
+    }
+
+    #[test]
+    fn floodable_section_too_heavy() {
+        // Floated 5 m deep the demo hull is far under its margin line at every trim.
+        let html = floodable_report(two_bulkheads(), |o| o.draft = 5.0);
+        let sec = floodable_section(&html);
+        assert!(sec.contains("<div class=\"warn-box\">"), "{sec}");
+        assert!(!sec.contains("<svg"));
+        assert!(!sec.contains("fl-check"));
+    }
+
+    #[test]
+    fn floodable_section_never_says_pass() {
+        let html = floodable_report(two_bulkheads(), |_| {});
+        let sec = floodable_section(&html);
+        assert!(
+            !sec.contains("badge-pass") && !sec.contains("badge-fail"),
+            "{sec}"
+        );
+        assert!(!sec.contains("PASS") && !sec.contains("FAIL"));
     }
 }

@@ -546,6 +546,19 @@ fn check_compartments(
         .collect()
 }
 
+/// A compartment's verdict in words: within or over the permissible length, or not judged and why. Every
+/// front end says this, never pass or fail.
+pub fn verdict(check: &CompartmentCheck) -> Msg {
+    match check.passed {
+        Some(true) => Msg::new(Key::FloodableVerdictWithin),
+        Some(false) => Msg::new(Key::FloodableVerdictOver),
+        None => check
+            .reason
+            .clone()
+            .unwrap_or_else(|| Msg::new(Key::FloodableVerdictNotJudged)),
+    }
+}
+
 /// One trial waterline and the compartment it gives for each permeability.
 #[derive(Debug, Clone)]
 struct Trial {
