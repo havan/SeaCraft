@@ -178,9 +178,10 @@ pub fn show(
             .shown
             .and_then(|r| r.curves.first())
             .is_some_and(|c| !c.checks.is_empty());
+        // Out-of-date verdicts are not copied: the pasted table would carry no mark of it.
         if ui
             .add_enabled(
-                has_curves && has_table,
+                p.current && has_curves && has_table,
                 egui::Button::new(tr.s(Key::AnalysisBtnCopyCsv)),
             )
             .clicked()
@@ -239,7 +240,7 @@ pub fn show(
                 _ => None,
             })
             .unwrap_or_else(|| p.settings.clone());
-        let (response, edit) = draw_plot(ui, res, &latest, state, tr);
+        let (response, edit) = draw_plot(ui, res, &latest, state, p.current, tr);
         if let Some(bulkheads) = edit {
             let mut s = latest;
             s.options.bulkheads = bulkheads;
@@ -309,10 +310,20 @@ fn nice_step(raw: f64) -> f64 {
     }
 }
 
-/// An axis tick's label: up to two decimals (the steps go down to 0.1 m), no trailing zeros, no "-0".
-pub fn tick_label(v: f64) -> String {
-    let s = format!("{v:.2}");
-    let s = s.trim_end_matches('0').trim_end_matches('.');
+/// An axis tick's label: as many decimals as the step needs to tell neighbours apart, no trailing zeros,
+/// no "-0".
+pub fn tick_label(v: f64, step: f64) -> String {
+    let decimals = if step > 0.0 && step.is_finite() {
+        (-(step.log10()) - 1e-9).ceil().clamp(0.0, 9.0) as usize
+    } else {
+        2
+    };
+    let s = format!("{v:.decimals$}");
+    let s = if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        s.as_str()
+    };
     if s == "-0" {
         "0".to_owned()
     } else {
@@ -380,16 +391,50 @@ pub fn with_bulkhead_at(list: &[f64], x: f64, hull_ends: (f64, f64)) -> Option<(
     })
 }
 
+/// The legend's entries in order, each in its curve's colour: the permeabilities, the permissible curve when
+/// there is one, the margin line.
+fn legend_entries(res: &FloodableResult, tr: Tr) -> Vec<(String, egui::Color32)> {
+    let mut out = Vec::new();
+    for (i, c) in res.curves.iter().enumerate() {
+        let colour = theme::FLOOD_CURVES[i % theme::FLOOD_CURVES.len()];
+        let mu = format!("{:.2}", c.permeability);
+        let key = if i == 0 && !c.checks.is_empty() {
+            Key::FloodablePlotMuJudged
+        } else {
+            Key::FloodablePlotMu
+        };
+        out.push((tr.fmt(key, &[("mu", &mu)]), colour));
+    }
+    if let Some((f, first)) = permissible_curve(res) {
+        out.push((
+            tr.fmt(
+                Key::FloodableSvgPermissible,
+                &[
+                    ("factor", &format!("{f:.2}")),
+                    ("mu", &format!("{:.2}", first.permeability)),
+                ],
+            ),
+            theme::FLOOD_PERMISSIBLE,
+        ));
+    }
+    out.push((
+        tr.s(Key::FloodableSvgMarginLine).to_owned(),
+        theme::FLOOD_MARGIN,
+    ));
+    out
+}
+
 /// The plot: the curves, the permissible curve and the compartments' triangles over the hull's profile and
 /// margin line, all against model x, with the bulkheads as verticals across both.
 ///
 /// A bulkhead drags along it (one edit on release, Escape cancels), a click selects one, Ctrl+click adds one
-/// and Delete removes the selected one. Returns where it was drawn, and the new bulkheads when they changed.
+/// and Delete removes the selected one; on a stale plot (`current` false) nothing is dragged or added. Returns where it was drawn, and the new bulkheads when they changed.
 fn draw_plot(
     ui: &mut egui::Ui,
     res: &FloodableResult,
     settings: &FloodableSettings,
     state: &mut FloodableViewState,
+    current: bool,
     tr: Tr,
 ) -> (PlotResponse, Option<Vec<f64>>) {
     let width = ui.available_width().max(200.0);
@@ -403,8 +448,28 @@ fn draw_plot(
     );
     let painter = ui.painter_at(rect);
     let font = egui::FontId::proportional(theme::SMALL_SIZE);
+    // The legend above the curves, wrapped onto as many rows as it needs; the curves start under it.
+    let legend: Vec<egui::Shape> = {
+        let entries = legend_entries(res, tr);
+        let galleys: Vec<_> = entries
+            .into_iter()
+            .map(|(text, colour)| painter.layout_no_wrap(text, font.clone(), colour))
+            .collect();
+        let origin = rect.left_top() + egui::vec2(150.0, 3.0);
+        let sizes: Vec<egui::Vec2> = galleys.iter().map(|g| g.size()).collect();
+        let at = panels::legend_layout(origin, (rect.right() - 14.0 - origin.x).max(1.0), &sizes);
+        galleys
+            .into_iter()
+            .zip(at)
+            .map(|(g, r)| egui::Shape::galley(r.min, g, theme::PLOT_TEXT))
+            .collect()
+    };
+    let legend_bottom = legend
+        .iter()
+        .map(|sh| sh.visual_bounding_rect().bottom())
+        .fold(rect.top() + 16.0, f32::max);
     let plot = egui::Rect::from_min_max(
-        rect.min + egui::vec2(52.0, 22.0),
+        egui::pos2(rect.left() + 52.0, legend_bottom + 6.0),
         rect.max - egui::vec2(14.0, 30.0),
     );
     // The upper band holds the curves; the lower fifth the hull's profile and the margin line.
@@ -438,7 +503,7 @@ fn draw_plot(
         painter.text(
             egui::pos2(sx, plot.bottom() + 3.0),
             egui::Align2::CENTER_TOP,
-            tick_label(x),
+            tick_label(x, x_step),
             font.clone(),
             theme::PLOT_TEXT,
         );
@@ -453,7 +518,7 @@ fn draw_plot(
         painter.text(
             egui::pos2(plot.left() - 4.0, sy),
             egui::Align2::RIGHT_CENTER,
-            tick_label(l),
+            tick_label(l, l_step),
             font.clone(),
             theme::PLOT_TEXT,
         );
@@ -547,13 +612,7 @@ fn draw_plot(
 
     // The curves, the permissible curve and the legend.
     let to_curve = |x: f64, l: f64| egui::pos2(t.x_to_screen(x), t.length_to_screen(l));
-    let mut legend_x = plot.left() + 6.0;
-    let legend_y = rect.top() + 3.0;
-    let mut legend = |text: String, colour: egui::Color32| {
-        let at = egui::pos2(legend_x.max(rect.left() + 150.0), legend_y);
-        let r = painter.text(at, egui::Align2::LEFT_TOP, text, font.clone(), colour);
-        legend_x = r.right() + 14.0;
-    };
+    painter.extend(legend);
     for (i, c) in res.curves.iter().enumerate() {
         let colour = theme::FLOOD_CURVES[i % theme::FLOOD_CURVES.len()];
         let pts: Vec<egui::Pos2> = c
@@ -562,13 +621,6 @@ fn draw_plot(
             .map(|p| to_curve(p.x_mid, p.length))
             .collect();
         painter.add(egui::Shape::line(pts, egui::Stroke::new(1.6, colour)));
-        let mu = format!("{:.2}", c.permeability);
-        let key = if i == 0 && !c.checks.is_empty() {
-            Key::FloodablePlotMuJudged
-        } else {
-            Key::FloodablePlotMu
-        };
-        legend(tr.fmt(key, &[("mu", &mu)]), colour);
     }
     if let Some((f, first)) = permissible_curve(res) {
         let pts: Vec<egui::Pos2> = first
@@ -582,21 +634,7 @@ fn draw_plot(
             6.0,
             4.0,
         ));
-        legend(
-            tr.fmt(
-                Key::FloodableSvgPermissible,
-                &[
-                    ("factor", &format!("{f:.2}")),
-                    ("mu", &format!("{:.2}", first.permeability)),
-                ],
-            ),
-            theme::FLOOD_PERMISSIBLE,
-        );
     }
-    legend(
-        tr.s(Key::FloodableSvgMarginLine).to_owned(),
-        theme::FLOOD_MARGIN,
-    );
 
     // The bulkheads, across both bands: the saved ones, or a drag's preview.
     let hull_ends = (res.hull_x_aft, res.hull_x_fwd);
@@ -611,11 +649,12 @@ fn draw_plot(
             .map(|(i, _)| i)
     };
     let mut edit = None;
+    // A stale plot may show a hull that has since moved: it selects, but places nothing.
     if response.drag_started() {
         let origin = ui.input(|i| i.pointer.press_origin());
         if let Some(i) = origin.and_then(|o| near(saved, o.x)) {
             state.selected = Some(i);
-            if drag_bounds(saved, i, hull_ends).is_some() {
+            if current && drag_bounds(saved, i, hull_ends).is_some() {
                 state.drag = Some(BulkheadDrag {
                     index: i,
                     preview: saved.clone(),
@@ -649,7 +688,7 @@ fn draw_plot(
         let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
         match p.and_then(|p| near(saved, p.x)) {
             Some(i) => state.selected = Some(i),
-            None if ctrl => {
+            None if ctrl && current => {
                 let added = p
                     .filter(|p| plot.contains(*p))
                     .and_then(|p| with_bulkhead_at(saved, t.screen_to_x(p.x), hull_ends));
@@ -689,7 +728,7 @@ fn draw_plot(
     } else {
         pointer.and_then(|p| near(saved, p.x))
     };
-    if hovered_bulkhead.is_some() || state.drag.is_some() {
+    if (current && hovered_bulkhead.is_some()) || state.drag.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
     for (i, &x) in bulkheads.iter().enumerate() {
@@ -753,10 +792,18 @@ pub const BULKHEAD_GRAB_POINTS: f32 = 6.0;
 /// The smallest gap the view leaves between two bulkheads, or a bulkhead and a hull end (m).
 pub const MIN_GAP_M: f64 = 0.01;
 
-/// Permeabilities as the field shows them.
+/// Permeabilities as the field shows them: two decimals, or every digit a saved value has beyond them, so
+/// editing the text never rounds a value the user did not touch.
 fn permeabilities_text(mus: &[f64]) -> String {
     mus.iter()
-        .map(|m| format!("{m:.2}"))
+        .map(|&m| {
+            let two = format!("{m:.2}");
+            if two.parse::<f64>() == Ok(m) {
+                two
+            } else {
+                m.to_string()
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }

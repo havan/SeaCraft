@@ -281,20 +281,21 @@ fn empty_curves_are_not_a_plot() {
     // Nothing to export or copy: an empty plot or a table of unjudged rows would pass as a result.
     let mut clock = Clock(20.0);
     let out = clock.frame(&ctx, &mut app, Vec::new());
+    let mut copied = Vec::new();
     for label in ["Export SVG…", "Copy CSV"] {
         let at = text_at(&out, label).unwrap_or_else(|| panic!("{label}: {:?}", texts(&out)));
-        clock.click(&ctx, &mut app, at.center());
+        copied.extend(clock.click_commands(&ctx, &mut app, at.center()));
     }
     let out = clock.frame(&ctx, &mut app, Vec::new());
     assert!(
         !drawn(&out, "Save the floodable length plot"),
         "no export dialog"
     );
-    assert!(
-        out.platform_output.commands.is_empty(),
-        "nothing copied: {:?}",
-        out.platform_output.commands
-    );
+    assert!(copied.is_empty(), "nothing copied: {copied:?}");
+    // Nor when a dialog opened on an earlier plot is accepted now.
+    let path = std::env::temp_dir().join(format!("seacraft-fl-empty-{}.svg", std::process::id()));
+    assert!(app.write_floodable_svg(&path).is_err());
+    assert!(!path.exists(), "no empty plot written");
 }
 
 // ---- 4b: the layout's inputs, as undoable project edits -------------------
@@ -349,6 +350,25 @@ impl Clock {
         self.frame(ctx, app, vec![press(p, true)]);
         self.frame(ctx, app, vec![press(p, false)]);
         self.frame(ctx, app, Vec::new())
+    }
+
+    /// Click at `p` as [`Clock::click`] does, returning every command the frames gave the platform.
+    fn click_commands(
+        &mut self,
+        ctx: &egui::Context,
+        app: &mut App,
+        p: egui::Pos2,
+    ) -> Vec<egui::OutputCommand> {
+        let mut out = Vec::new();
+        for events in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![press(p, true)],
+            vec![press(p, false)],
+            Vec::new(),
+        ] {
+            out.extend(self.frame(ctx, app, events).platform_output.commands);
+        }
+        out
     }
 
     /// Click the text `label`, then select all of the field and type `text` and Enter.
@@ -937,17 +957,23 @@ fn a_failed_recompute_does_not_say_recomputing() {
 fn tick_labels_keep_their_fraction() {
     use seacraft_gui::floodable_view::tick_label;
     // A 4 m hull steps its x axis by 0.5 m: rounding to whole metres would print 0, 0, 1, 2, 2, 2.
-    for (v, s) in [
-        (0.5, "0.5"),
-        (1.5, "1.5"),
-        (2.5, "2.5"),
-        (0.2, "0.2"),
-        (10.0, "10"),
-        (-2.0, "-2"),
-        (-0.0, "0"),
-        (-1e-12, "0"),
+    for (v, step, s) in [
+        (0.5, 0.5, "0.5"),
+        (1.5, 0.5, "1.5"),
+        (2.5, 0.5, "2.5"),
+        (0.2, 0.2, "0.2"),
+        (0.3, 0.1, "0.3"),
+        (10.0, 2.0, "10"),
+        (20.0, 10.0, "20"),
+        (-2.0, 1.0, "-2"),
+        (-0.0, 0.5, "0"),
+        (-1e-12, 0.5, "0"),
+        // As many decimals as the step needs: neighbours 5 mm apart stay apart.
+        (0.005, 0.005, "0.005"),
+        (0.01, 0.005, "0.01"),
+        (0.015, 0.005, "0.015"),
     ] {
-        assert_eq!(tick_label(v), s, "{v}");
+        assert_eq!(tick_label(v, step), s, "{v} at {step}");
     }
 }
 
@@ -1015,4 +1041,189 @@ fn no_permissible_curve_without_points() {
     res.factor = None;
     res.curves[0].points = app.floodable_shown().unwrap().0.curves[0].points.clone();
     assert!(permissible_curve(&res).is_none(), "no factor");
+}
+
+// ---- CodeRabbit review -------------------------------------------------------
+
+/// The view with Auto-recalculate off and the hull edited since its curves: a stale plot.
+fn stale(settings: Option<FloodableSettings>) -> (egui::Context, App, Clock) {
+    let (ctx, mut app, mut clock) = interactive(settings);
+    let mut state = app.floodable_state().clone();
+    state.auto_recalculate = false;
+    app.set_floodable_state(state);
+    let n = app.surface().unwrap().points.len();
+    let all: Vec<usize> = (0..n).collect();
+    app.move_points(&all, Vec3::new(20.0, 0.0, 0.0)).unwrap();
+    clock.frame(&ctx, &mut app, Vec::new());
+    assert!(app.floodable_shown().unwrap().1, "the plot is stale");
+    (ctx, app, clock)
+}
+
+#[test]
+fn copy_csv_is_disabled_while_stale() {
+    let (_, app0, _) = shown();
+    let (aft, fwd) = hull_ends(&app0);
+    drop(app0);
+    let (ctx, mut app, mut clock) =
+        stale(layout(|s| s.options.bulkheads = vec![0.5 * (aft + fwd)]));
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    let copy = text_at(&out, "Copy CSV").unwrap_or_else(|| panic!("{:?}", texts(&out)));
+    let copied = clock.click_commands(&ctx, &mut app, copy.center());
+    assert!(
+        copied.is_empty(),
+        "stale verdicts are not copied: {copied:?}"
+    );
+}
+
+#[test]
+fn a_stale_open_view_is_counted() {
+    let (_ctx, app, _clock) = stale(None);
+    assert!(
+        app.stale_results().contains(&"analysis view"),
+        "{:?}",
+        app.stale_results()
+    );
+}
+
+#[test]
+fn a_stale_plot_places_no_bulkhead() {
+    let (ctx, mut app, mut clock, xs) = two_bulkheads();
+    let mut state = app.floodable_state().clone();
+    state.auto_recalculate = false;
+    app.set_floodable_state(state);
+    let n = app.surface().unwrap().points.len();
+    let all: Vec<usize> = (0..n).collect();
+    app.move_points(&all, Vec3::new(20.0, 0.0, 0.0)).unwrap();
+    clock.frame(&ctx, &mut app, Vec::new());
+    assert!(app.floodable_shown().unwrap().1, "the plot is stale");
+    // Dragging on the old hull's plot moves nothing.
+    let from = on_bulkhead(&app, xs[0]);
+    clock.drag(&ctx, &mut app, from, 40.0);
+    assert_eq!(bulkheads(&app), xs.to_vec(), "no drag on a stale plot");
+    // Nor does Ctrl+click add one there.
+    let t = app.floodable_drawn().unwrap().to_screen;
+    let at = egui::pos2(
+        0.5 * (t.x_to_screen(xs[0]) + t.x_to_screen(xs[1])),
+        0.5 * (t.top + t.base),
+    );
+    let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    clock.frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::ModifiersChanged(ctrl),
+        ],
+    );
+    clock.frame(&ctx, &mut app, vec![press_with(at, true, ctrl)]);
+    clock.frame(&ctx, &mut app, vec![press_with(at, false, ctrl)]);
+    clock.frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+    );
+    assert_eq!(
+        bulkheads(&app),
+        xs.to_vec(),
+        "no Ctrl+click on a stale plot"
+    );
+}
+
+#[test]
+fn add_places_a_bulkhead_on_the_hull_as_it_is_now() {
+    let (ctx, mut app, mut clock) = stale(layout(|_| {}));
+    let (min, max) = app.surface().unwrap().extents();
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    let add = text_at(&out, "+ Add").unwrap_or_else(|| panic!("{:?}", texts(&out)));
+    clock.click(&ctx, &mut app, add.center());
+    let now = bulkheads(&app);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert!(
+        now[0] > min.x && now[0] < max.x,
+        "{} not in {}..{}",
+        now[0],
+        min.x,
+        max.x
+    );
+}
+
+#[test]
+fn undo_does_not_move_the_selection_to_another_bulkhead() {
+    let (ctx, mut app, mut clock, xs) = two_bulkheads();
+    let on = on_bulkhead(&app, xs[1]);
+    clock.click(&ctx, &mut app, on);
+    assert_eq!(app.floodable_state().selected, Some(1));
+    // The list's × on the first bulkhead: the selection follows the second to index 0.
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    let remove = text_at(&out, "×").unwrap_or_else(|| panic!("{:?}", texts(&out)));
+    clock.click(&ctx, &mut app, remove.center());
+    assert_eq!(bulkheads(&app), vec![xs[1]]);
+    assert_eq!(app.floodable_state().selected, Some(0));
+    app.undo();
+    assert_eq!(bulkheads(&app), xs.to_vec());
+    let selected = app.floodable_state().selected;
+    assert!(
+        selected.is_none_or(|i| bulkheads(&app)[i] == xs[1]),
+        "the selection names the bulkhead it named: {selected:?}"
+    );
+}
+
+#[test]
+fn opening_another_model_writes_the_permeabilities_again() {
+    let (ctx, mut app, mut clock) = interactive(layout(|_| {}));
+    clock.type_into(&ctx, &mut app, "0.60, 0.85, 0.95", "0.6, 1.5");
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    assert!(drawn(&out, "outside (0, 1]"), "{:?}", texts(&out));
+    app.load_demo();
+    app.set_floodable_view_open(true);
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    assert!(
+        text_at(&out, "0.60, 0.85, 0.95").is_some(),
+        "{:?}",
+        texts(&out)
+    );
+    assert!(!drawn(&out, "outside (0, 1]"), "{:?}", texts(&out));
+}
+
+#[test]
+fn saved_permeabilities_keep_their_digits() {
+    let (ctx, mut app, mut clock) =
+        interactive(layout(|s| s.options.permeabilities = vec![0.854, 0.95]));
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    assert!(text_at(&out, "0.854, 0.95").is_some(), "{:?}", texts(&out));
+}
+
+#[test]
+fn the_legend_wraps_inside_the_plot() {
+    let mus: Vec<f64> = (1..=20).map(|i| 0.05 * i as f64).collect();
+    let (ctx, mut app, _) = interactive(layout(|s| {
+        s.options.permeabilities = mus.clone();
+        s.options.factor = Some(0.5);
+    }));
+    let out = wait_current(&ctx, &mut app);
+    let t = app.floodable_drawn().unwrap().to_screen;
+    for mu in &mus {
+        let label = format!("μ = {mu:.2}");
+        let at = text_at(&out, &label).unwrap_or_else(|| panic!("{label}: {:?}", texts(&out)));
+        assert!(
+            at.right() <= t.right + 14.5,
+            "{label} at {at:?}, plot right {}",
+            t.right
+        );
+        assert!(
+            at.bottom() <= t.top,
+            "{label} above the curves: {at:?}, top {}",
+            t.top
+        );
+    }
+}
+
+#[test]
+fn the_export_errors_are_translated() {
+    use seacraft_core::i18n::Key;
+    let (_ctx, mut app, _clock) = stale(None);
+    let path = std::env::temp_dir().join(format!("seacraft-fl-stale-{}.svg", std::process::id()));
+    app.set_locale(seacraft_core::i18n::Locale::Tr);
+    let e = app.write_floodable_svg(&path).unwrap_err();
+    assert_eq!(e, app.tr().s(Key::FloodableViewExportStale));
 }

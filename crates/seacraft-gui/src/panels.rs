@@ -4681,7 +4681,14 @@ pub fn loading_tr(ui: &mut egui::Ui, panel: LoadingPanel<'_>, tr: Tr) -> Loading
         }
     });
     let name = cond.name.clone();
-    if name != old_name {
+    // A name another condition still has is that condition's: its references stay with it (the edited name
+    // passed through a duplicate on its way to another).
+    let old_still_used = panel
+        .project
+        .loading_conditions
+        .iter()
+        .any(|c| c.name == old_name);
+    if name != old_name && !old_still_used {
         for case in &mut panel.project.damage_cases {
             if case.loading_condition_name.as_deref() == Some(old_name.as_str()) {
                 case.loading_condition_name = Some(name.clone());

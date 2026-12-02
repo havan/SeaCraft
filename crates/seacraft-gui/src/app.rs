@@ -1976,6 +1976,8 @@ impl App {
         self.floodable_recalc_for = None;
         self.floodable_view.drag = None;
         self.floodable_view.selected = None;
+        // A half-typed list and its error belong to the model that went.
+        self.floodable_view.permeabilities_seen.clear();
         self.analysis.clear_results();
         self.panels_result = None;
         self.panels_track.reset();
@@ -3740,15 +3742,21 @@ impl App {
     /// points) and the write run in a job, which logs "Saved wave pattern to …" when done.
     /// Write the current floodable length curves, the layout judged on them, as an SVG plot.
     pub fn write_floodable_svg(&mut self, path: &std::path::Path) -> Result<(), String> {
-        if self.floodable_current().is_none() {
-            return Err(
-                "the floodable length is out of date or not computed; recalculate it first".into(),
-            );
-        }
-        let (res, _) = self
-            .floodable_shown()
-            .ok_or("no floodable length computed")?;
         let tr = self.tr();
+        let stale = || {
+            tr.s(seacraft_core::i18n::Key::FloodableViewExportStale)
+                .to_owned()
+        };
+        if self.floodable_current().is_none() {
+            return Err(stale());
+        }
+        let (res, _) = self.floodable_shown().ok_or_else(stale)?;
+        // The dialog may have opened on another plot: an empty one is no result.
+        if res.curves.iter().all(|c| c.points.is_empty()) {
+            return Err(tr
+                .s(seacraft_core::i18n::Key::FloodableViewExportEmpty)
+                .to_owned());
+        }
         let name = self
             .surface
             .as_ref()
@@ -3759,7 +3767,15 @@ impl App {
             &[("name", &name)],
         );
         seacraft_core::io::write_atomic(path, seacraft_core::floodable::svg_tr(&res, &title, tr))
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            .map_err(|e| {
+            tr.fmt(
+                seacraft_core::i18n::Key::LogCannotWrite,
+                &[
+                    ("path", &path.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            )
+        })?;
         self.log(
             Level::Info,
             tr.fmt(
@@ -5838,18 +5854,11 @@ impl App {
     }
 
     /// The project's layout was replaced from outside the view (undo, `project.set`, a new project):
-    /// a drag on the old list ends, the selection stays inside the list, and the typed permeabilities
-    /// are written again from the layout.
+    /// a drag on the old list ends, the selection goes (its index may now name another bulkhead), and the
+    /// typed permeabilities are written again from the layout.
     fn floodable_layout_replaced(&mut self) {
         self.floodable_view.drag = None;
-        let n = self
-            .project
-            .floodable
-            .as_ref()
-            .map_or(0, |f| f.options.bulkheads.len());
-        if self.floodable_view.selected.is_some_and(|i| i >= n) {
-            self.floodable_view.selected = None;
-        }
+        self.floodable_view.selected = None;
         self.floodable_view.permeabilities_seen.clear();
     }
 
@@ -11415,8 +11424,10 @@ impl App {
             .iter()
             .map(|c| c.name.clone())
             .collect();
+        // A stale plot's hull may have moved since: Add places on the hull as it is now.
         let hull_ends = shown
             .as_ref()
+            .filter(|(_, stale)| !stale)
             .map(|(r, _)| (r.hull_x_aft, r.hull_x_fwd))
             .or_else(|| {
                 self.surface.as_ref().map(|s| {
@@ -11481,12 +11492,14 @@ impl App {
                 // Never a stale plot: the button is off then, and so is this.
                 FloodableAction::ExportSvg if current => self.open_dialog(DialogKind::FloodableSvg),
                 FloodableAction::ExportSvg => {}
-                FloodableAction::CopyCsv => {
+                // Out-of-date verdicts are never copied: the button is off then, and so is this.
+                FloodableAction::CopyCsv if current => {
                     if let Some((res, _)) = &shown {
                         let csv = crate::floodable_view::to_csv(res, tr);
                         ui.ctx().copy_text(csv);
                     }
                 }
+                FloodableAction::CopyCsv => {}
                 FloodableAction::Open(other) => self.open_analysis_view(other),
                 FloodableAction::Close => self.close_analysis_view(),
             }
@@ -11810,6 +11823,11 @@ impl App {
 
     /// A view shows a result computed for other inputs.
     pub fn analysis_view_stale(&self, view: crate::analysis_views::AnalysisView) -> bool {
+        // Floodable length keeps its result on its own track, not in the views' slots.
+        if view == crate::analysis_views::AnalysisView::Floodable {
+            return self.floodable_result.is_some()
+                && !self.floodable_track.is_current(self.floodable_key());
+        }
         let slot = self.analysis.slot(view);
         slot.result.is_some() && !slot.track.is_current(self.analysis_key(view))
     }

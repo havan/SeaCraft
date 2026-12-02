@@ -569,6 +569,8 @@
   "floodable.view.caption": "Compartments judged at their centres on the μ = {mu} curve, permissible length = {factor} × floodable length",
   "floodable.view.close_tip": "Close Floodable length",
   "floodable.view.design_draft": "Design draft",
+  "floodable.view.export_empty": "no floodable length curve to export",
+  "floodable.view.export_stale": "the floodable length is out of date or not computed; recalculate it first",
   "floodable.view.export_svg": "Export SVG…",
   "floodable.view.export_svg_tip": "Save the curves as an SVG plot (only when they are up to date)",
   "floodable.view.factor": "Factor of subdivision",
