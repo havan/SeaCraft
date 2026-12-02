@@ -1431,10 +1431,11 @@ struct DamageArgs {
 struct FloodableArgs {
     /// Input .fef file
     file: PathBuf,
-    /// Project file for `--condition` (defaults to the model's `<model>.seacraft.json` sidecar)
-    #[arg(long, requires = "condition")]
+    /// Project file whose floodable layout and loading conditions to use (defaults to the model's
+    /// `<model>.seacraft.json` sidecar)
+    #[arg(long)]
     project: Option<PathBuf>,
-    /// Loading condition of the project to float at (default: the hull at its design draft)
+    /// Loading condition of the project to float at (default: the layout's, else the hull at its design draft)
     #[arg(long)]
     condition: Option<String>,
     /// Displacement (t), instead of a loading condition
@@ -1443,18 +1444,22 @@ struct FloodableArgs {
     /// Longitudinal centre of gravity (m, model x); with `--displacement`
     #[arg(long, requires = "displacement")]
     lcg: Option<f64>,
-    /// Permeabilities, one curve each
-    #[arg(long, value_delimiter = ',', default_values_t = seacraft_core::floodable::DEFAULT_PERMEABILITIES)]
-    permeability: Vec<f64>,
-    /// Margin line depth below the deck edge (m)
-    #[arg(long, default_value_t = seacraft_core::floodable::DEFAULT_MARGIN_M)]
-    margin: f64,
-    /// Factor of subdivision: permissible length = factor x floodable length
+    /// Permeabilities, one curve each (default: the project's layout, else 0.60,0.85,0.95)
+    #[arg(long, value_delimiter = ',')]
+    permeability: Option<Vec<f64>>,
+    /// Margin line depth below the deck edge (m) (default: the project's layout, else 0.076)
+    #[arg(long)]
+    margin: Option<f64>,
+    /// Factor of subdivision: permissible length = factor x floodable length (default: the project's layout)
     #[arg(long)]
     factor: Option<f64>,
-    /// Watertight bulkhead positions (m, model x), aft to forward, to check each compartment
+    /// Watertight bulkhead positions (m, model x), aft to forward, to check each compartment (default: the
+    /// project's layout; given here, each must lie inside the hull)
     #[arg(long, value_delimiter = ',')]
-    bulkheads: Vec<f64>,
+    bulkheads: Option<Vec<f64>>,
+    /// Ignore the floodable layout saved in the project
+    #[arg(long)]
+    no_layout: bool,
     /// Write the curves as an SVG plot
     #[arg(long)]
     svg: Option<PathBuf>,
@@ -5070,26 +5075,65 @@ fn cmd_stability(a: StabilityArgs, tr: Tr) -> Result<()> {
 }
 
 fn cmd_floodable(a: FloodableArgs, tr: Tr) -> Result<()> {
-    use seacraft_core::floodable::{self, FloodableOptions};
+    use seacraft_core::floodable;
     let s = load(&a.file)?;
     if a.displacement.is_some() && a.condition.is_some() {
         bail!("give either --displacement or --condition, not both");
     }
+    let project_path = a
+        .project
+        .clone()
+        .unwrap_or_else(|| project::sidecar_path(&a.file));
+    let project = match &a.project {
+        Some(path) => Some(project::Project::load(path).map_err(|e| anyhow::anyhow!("{e}"))?),
+        None => project::Project::load_for_model(&a.file).map_err(|e| anyhow::anyhow!("{e}"))?,
+    };
+    // The saved layout is the base; each flag given replaces its field.
+    let saved = if a.no_layout {
+        None
+    } else {
+        project.as_ref().and_then(|p| p.floodable.clone())
+    };
+    if saved.is_some() {
+        eprintln!(
+            "{}",
+            tr.fmt(
+                Key::CliFloodableFromProject,
+                &[("path", &project_path.display().to_string())]
+            )
+        );
+    }
+    let from_layout = saved.is_some();
+    let mut settings = saved.unwrap_or_default();
+    if let Some(v) = &a.permeability {
+        settings.options.permeabilities = v.clone();
+    }
+    if let Some(v) = a.margin {
+        settings.options.margin_m = v;
+    }
+    if a.factor.is_some() {
+        settings.options.factor = a.factor;
+    }
+    if let Some(v) = &a.bulkheads {
+        settings.options.bulkheads = v.clone();
+    }
+    // Loading: --displacement, else --condition, else the layout's condition, else the design draft.
     let mut case = damage::DamageCase::default();
     if let Some(d) = a.displacement {
         // `kg` does not enter the floodable length; set, it selects the explicit loading.
         case.displacement_t = Some(d);
         case.kg = Some(0.0);
         case.lcg = a.lcg;
-    } else if let Some(name) = &a.condition {
-        let (source, path) = read_case_or_project(&a.file, a.project.as_deref())?;
-        let CaseSource::Project(p) = source else {
-            bail!("{} is not a project file", path.display());
+    } else if let Some(name) = a.condition.as_ref().or(settings.condition.as_ref()) {
+        let Some(p) = &project else {
+            bail!(
+                "no project file {} next to the model for loading condition `{name}`",
+                project_path.display()
+            );
         };
-        case.loading_condition_name = Some(name.clone());
         case = p
-            .resolve_damage_case(&case)
-            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+            .floodable_case(Some(name))
+            .map_err(|e| anyhow::anyhow!("{}: {e}", project_path.display()))?;
     }
     let hopts = HydroOptions::from_surface(
         &s,
@@ -5098,14 +5142,14 @@ fn cmd_floodable(a: FloodableArgs, tr: Tr) -> Result<()> {
             mode: a.subdiv.mode.into(),
         },
     );
-    let opts = FloodableOptions {
-        permeabilities: a.permeability.clone(),
-        margin_m: a.margin,
-        factor: a.factor,
-        bulkheads: a.bulkheads.clone(),
-        ..FloodableOptions::default()
-    };
-    let res = floodable::evaluate(&s, &hopts, &case, &opts).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // Saved bulkheads are judged leniently (one outside the hull is named, not refused); bulkheads given here
+    // must lie inside the hull.
+    let res = if from_layout && a.bulkheads.is_none() {
+        floodable::evaluate_layout(&s, &hopts, &case, &settings.options)
+    } else {
+        floodable::evaluate(&s, &hopts, &case, &settings.options)
+    }
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     if let Some(path) = &a.svg {
         let title = tr.fmt(Key::CliFloodableHeading, &[("name", &s.settings.name)]);
@@ -5198,10 +5242,11 @@ fn cmd_floodable(a: FloodableArgs, tr: Tr) -> Result<()> {
                 )
             );
             for k in &c.checks {
-                let verdict = match k.passed {
-                    Some(true) => tr.s(Key::CliFloodablePass),
-                    Some(false) => tr.s(Key::CliFloodableFail),
-                    None => tr.s(Key::CliFloodableNotJudged),
+                // The table's own short line for a compartment the curve misses; any other reason in full.
+                let verdict = match &k.reason {
+                    Some(r) if r.key() != Some(Key::FloodableCheckOutsideCurve) => r.render(tr),
+                    _ if k.passed.is_none() => tr.s(Key::CliFloodableNotJudged).to_owned(),
+                    _ => floodable::verdict(k).render(tr),
                 };
                 let permissible = k
                     .permissible
