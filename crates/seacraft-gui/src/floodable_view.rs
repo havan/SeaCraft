@@ -15,7 +15,7 @@ use crate::analysis_views::{AnalysisView, TableColumn, ViewTable, NO_VALUE};
 use crate::panels::{self, ColumnKind, EngCell};
 use crate::theme;
 use eframe::egui;
-use seacraft_core::floodable::{self, FloodableResult, FloodableSettings};
+use seacraft_core::floodable::{self, FloodableCurve, FloodableResult, FloodableSettings};
 use seacraft_core::i18n::{Key, Tr};
 
 /// The view's state between frames, kept by the App for the session (not saved).
@@ -247,6 +247,7 @@ pub fn show(
         }
         plot = Some(response);
         results(ui, res, tr);
+        ui.label(egui::RichText::new(tr.s(Key::ReportFlChecked)).color(theme::TEXT_SECONDARY));
     });
     (actions, plot)
 }
@@ -306,6 +307,23 @@ fn nice_step(raw: f64) -> f64 {
     } else {
         10.0
     }
+}
+
+/// An axis tick's label: up to two decimals (the steps go down to 0.1 m), no trailing zeros, no "-0".
+pub fn tick_label(v: f64) -> String {
+    let s = format!("{v:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" {
+        "0".to_owned()
+    } else {
+        s.to_owned()
+    }
+}
+
+/// The permissible length curve: the factor and the curve it scales (the first permeability's).
+pub fn permissible_curve(res: &FloodableResult) -> Option<(f64, &FloodableCurve)> {
+    let first = res.curves.first().filter(|c| !c.points.is_empty())?;
+    Some((res.factor?, first))
 }
 
 /// The ticks from `lo` to `hi` at `step`, a bounded number of them.
@@ -420,7 +438,7 @@ fn draw_plot(
         painter.text(
             egui::pos2(sx, plot.bottom() + 3.0),
             egui::Align2::CENTER_TOP,
-            format!("{x:.0}"),
+            tick_label(x),
             font.clone(),
             theme::PLOT_TEXT,
         );
@@ -435,7 +453,7 @@ fn draw_plot(
         painter.text(
             egui::pos2(plot.left() - 4.0, sy),
             egui::Align2::RIGHT_CENTER,
-            format!("{l:.0}"),
+            tick_label(l),
             font.clone(),
             theme::PLOT_TEXT,
         );
@@ -552,7 +570,7 @@ fn draw_plot(
         };
         legend(tr.fmt(key, &[("mu", &mu)]), colour);
     }
-    if let (Some(f), Some(first)) = (res.factor, res.curves.first()) {
+    if let Some((f, first)) = permissible_curve(res) {
         let pts: Vec<egui::Pos2> = first
             .points
             .iter()
@@ -644,13 +662,14 @@ fn draw_plot(
         }
     }
     // Delete removes the selected bulkhead with the pointer over the plot (as the Heel view's keys need the
-    // pointer over its drawings), unless a field has the keyboard.
+    // pointer over its drawings), unless a field has the keyboard or a drag holds a bulkhead.
     let over_plot = ui
         .ctx()
         .pointer_hover_pos()
         .is_some_and(|p| rect.contains(p));
     if let Some(i) = state.selected.filter(|&i| i < saved.len()) {
         let delete = over_plot
+            && state.drag.is_none()
             && !ui.ctx().egui_wants_keyboard_input()
             && ui.input_mut(|inp| {
                 inp.consume_key(egui::Modifiers::NONE, egui::Key::Delete)

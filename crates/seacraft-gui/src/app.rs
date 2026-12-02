@@ -11470,7 +11470,13 @@ impl App {
                 FloodableAction::SetSettings(s) => {
                     edited |= self.apply_floodable_settings(Some(s));
                 }
-                FloodableAction::Remove => edited |= self.apply_floodable_settings(None),
+                FloodableAction::Remove => {
+                    if self.apply_floodable_settings(None) {
+                        edited = true;
+                        // The defaults come back: the typed permeabilities and the selection follow.
+                        self.floodable_layout_replaced();
+                    }
+                }
                 FloodableAction::Recalculate => self.request_floodable_recalculate(),
                 // Never a stale plot: the button is off then, and so is this.
                 FloodableAction::ExportSvg if current => self.open_dialog(DialogKind::FloodableSvg),

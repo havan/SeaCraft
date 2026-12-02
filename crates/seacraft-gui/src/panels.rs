@@ -4672,7 +4672,7 @@ pub fn loading_tr(ui: &mut egui::Ui, panel: LoadingPanel<'_>, tr: Tr) -> Loading
 
     let cond = &mut panel.project.loading_conditions[*panel.selected];
 
-    // Editable name; damage cases that refer to it follow the rename.
+    // Editable name; damage cases and the floodable layout that refer to it follow the rename.
     let old_name = cond.name.clone();
     ui.horizontal(|ui| {
         ui.label(tr.s(Key::CommonNameColon));
@@ -4685,6 +4685,11 @@ pub fn loading_tr(ui: &mut egui::Ui, panel: LoadingPanel<'_>, tr: Tr) -> Loading
         for case in &mut panel.project.damage_cases {
             if case.loading_condition_name.as_deref() == Some(old_name.as_str()) {
                 case.loading_condition_name = Some(name.clone());
+            }
+        }
+        if let Some(f) = panel.project.floodable.as_mut() {
+            if f.condition.as_deref() == Some(old_name.as_str()) {
+                f.condition = Some(name.clone());
             }
         }
     }

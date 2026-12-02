@@ -334,6 +334,25 @@ fn c13_renaming_or_deleting_a_loading_condition_follows_into_damage_cases() {
 }
 
 #[test]
+fn renaming_a_loading_condition_follows_into_the_floodable_layout() {
+    let (mut app, cond, _) = demo_with_cases();
+    app.project_mut_for_test().floodable = Some(seacraft_core::floodable::FloodableSettings {
+        condition: Some(cond.name.clone()),
+        ..Default::default()
+    });
+    app.set_show_loading(true);
+    let mut w = Window::new(app);
+    w.retype(&cond.name, "Arrival");
+    let p = w.app.project();
+    assert_eq!(p.loading_conditions[0].name, "Arrival");
+    assert_eq!(
+        p.floodable.as_ref().unwrap().condition.as_deref(),
+        Some("Arrival"),
+        "the floodable layout follows the rename"
+    );
+}
+
+#[test]
 fn c13_renaming_a_compartment_follows_into_damage_cases() {
     let (mut app, _, comp) = demo_with_cases();
     app.set_show_damage(true);

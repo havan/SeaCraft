@@ -930,3 +930,89 @@ fn a_failed_recompute_does_not_say_recomputing() {
     );
     assert!(drawn(&out, "out of date"), "{:?}", texts(&out));
 }
+
+// ---- second review (Gemini) ------------------------------------------------
+
+#[test]
+fn tick_labels_keep_their_fraction() {
+    use seacraft_gui::floodable_view::tick_label;
+    // A 4 m hull steps its x axis by 0.5 m: rounding to whole metres would print 0, 0, 1, 2, 2, 2.
+    for (v, s) in [
+        (0.5, "0.5"),
+        (1.5, "1.5"),
+        (2.5, "2.5"),
+        (0.2, "0.2"),
+        (10.0, "10"),
+        (-2.0, "-2"),
+        (-0.0, "0"),
+        (-1e-12, "0"),
+    ] {
+        assert_eq!(tick_label(v), s, "{v}");
+    }
+}
+
+#[test]
+fn delete_during_a_drag_does_nothing() {
+    let (ctx, mut app, mut clock, xs) = two_bulkheads();
+    let from = on_bulkhead(&app, xs[0]);
+    clock.drag_to(&ctx, &mut app, from, 20.0);
+    assert_eq!(app.floodable_state().selected, Some(0));
+    clock.frame(&ctx, &mut app, vec![key(egui::Key::Delete, true)]);
+    clock.frame(&ctx, &mut app, vec![key(egui::Key::Delete, false)]);
+    assert_eq!(bulkheads(&app), xs.to_vec(), "the drag's bulkhead stays");
+    clock.frame(
+        &ctx,
+        &mut app,
+        vec![press(from + egui::vec2(20.0, 0.0), false)],
+    );
+    clock.frame(&ctx, &mut app, Vec::new());
+    assert_eq!(bulkheads(&app).len(), 2);
+    app.undo();
+    assert_eq!(bulkheads(&app), xs.to_vec(), "the drag was the only step");
+}
+
+#[test]
+fn the_view_says_what_the_curves_are_checked_against() {
+    let (_ctx, _app, out) = shown();
+    assert!(
+        drawn(&out, "not against a published floodable length table"),
+        "{:?}",
+        texts(&out)
+    );
+}
+
+#[test]
+fn remove_writes_the_permeabilities_again() {
+    let (ctx, mut app, mut clock) = interactive(layout(|_| {}));
+    clock.type_into(&ctx, &mut app, "0.60, 0.85, 0.95", "0.6, 1.5");
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    assert!(drawn(&out, "outside (0, 1]"), "{:?}", texts(&out));
+    let remove =
+        text_at(&out, "Remove from project").unwrap_or_else(|| panic!("{:?}", texts(&out)));
+    clock.click(&ctx, &mut app, remove.center());
+    assert_eq!(app.project().floodable, None);
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    assert!(
+        text_at(&out, "0.60, 0.85, 0.95").is_some(),
+        "{:?}",
+        texts(&out)
+    );
+    assert!(!drawn(&out, "outside (0, 1]"), "{:?}", texts(&out));
+}
+
+#[test]
+fn no_permissible_curve_without_points() {
+    use seacraft_gui::floodable_view::permissible_curve;
+    let (_ctx, app, _) = shown();
+    let (mut res, _) = app.floodable_shown().unwrap();
+    res.factor = Some(0.5);
+    assert!(permissible_curve(&res).is_some());
+    res.curves[0].points.clear();
+    assert!(
+        permissible_curve(&res).is_none(),
+        "no points, no curve and no legend entry"
+    );
+    res.factor = None;
+    res.curves[0].points = app.floodable_shown().unwrap().0.curves[0].points.clone();
+    assert!(permissible_curve(&res).is_none(), "no factor");
+}
