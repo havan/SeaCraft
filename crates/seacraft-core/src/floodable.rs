@@ -62,6 +62,19 @@ impl Default for FloodableOptions {
     }
 }
 
+/// The floodable layout saved in a project: the loading to flood and the options, bulkheads and factor
+/// included. A project's saved bulkheads are judged leniently ([`evaluate_layout`]): one outside the hull is
+/// left out and named, so a hull edit never makes the saved layout unreadable.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FloodableSettings {
+    /// A project loading condition, by name; `None` floats the hull at its design draft.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    #[serde(flatten)]
+    pub options: FloodableOptions,
+}
+
 /// One point of a floodable length curve: the compartment `[x_aft, x_fwd]` that floods the hull to the trial
 /// waterline at `draft` and `trim_m`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -166,6 +179,116 @@ pub fn evaluate(
     let hull = Hull::new(surface, hopts.subdivision);
     let p = resolve_particulars(surface, hopts, &hull, case);
     compute(&hull, &p, opts)
+}
+
+/// The options that shape the curves alone: `opts` without the factor and the bulkheads, which [`recheck`]
+/// applies to finished curves in no time.
+pub fn curves_options(opts: &FloodableOptions) -> FloodableOptions {
+    FloodableOptions {
+        factor: None,
+        bulkheads: Vec::new(),
+        ..opts.clone()
+    }
+}
+
+/// Options a layout can be saved with: the curves' own checks, a factor in (0, 1], and finite bulkheads that
+/// increase from aft to forward. Not the hull's ends: a saved bulkhead outside them is reported, not refused.
+pub fn validate_layout(opts: &FloodableOptions) -> Result<(), String> {
+    validate(opts)?;
+    validate_check(opts.factor, &opts.bulkheads)
+}
+
+fn validate_check(factor: Option<f64>, bulkheads: &[f64]) -> Result<(), String> {
+    if let Some(f) = factor {
+        if !(f > 0.0 && f <= 1.0) {
+            return Err(format!("factor of subdivision {f} is outside (0, 1]"));
+        }
+    }
+    if let Some(x) = bulkheads.iter().find(|x| !x.is_finite()) {
+        return Err(format!("bulkhead at x = {x} m is not a position"));
+    }
+    if bulkheads.windows(2).any(|w| w[1] <= w[0]) {
+        return Err("bulkhead positions must increase from aft to forward, each once".into());
+    }
+    Ok(())
+}
+
+/// Curves for a saved layout: the curves first, then the bulkheads judged by [`recheck`], which leaves out a
+/// bulkhead outside the hull instead of refusing the layout. [`evaluate`] refuses one.
+pub fn evaluate_layout(
+    surface: &Surface,
+    hopts: &HydroOptions,
+    case: &DamageCase,
+    opts: &FloodableOptions,
+) -> Result<FloodableResult, String> {
+    validate_layout(opts)?;
+    let mut res = evaluate(surface, hopts, case, &curves_options(opts))?;
+    recheck(&mut res, opts.factor, &opts.bulkheads)?;
+    Ok(res)
+}
+
+/// Judge `bulkheads` with `factor` against curves already computed, replacing every curve's checks. A
+/// bulkhead at or past a hull end is left out: the end compartment on its side is not judged, its reason
+/// names the bulkhead nearest the hull, and the result warns once per such bulkhead. Earlier bulkhead
+/// warnings are replaced, so a second call leaves the same result.
+pub fn recheck(
+    res: &mut FloodableResult,
+    factor: Option<f64>,
+    bulkheads: &[f64],
+) -> Result<(), String> {
+    validate_check(factor, bulkheads)?;
+    let (aft, fwd) = (res.hull_x_aft, res.hull_x_fwd);
+    res.factor = factor;
+    res.warnings
+        .retain(|w| w.key() != Some(Key::FloodableWarnBulkheadOutside));
+    let inside: Vec<f64> = bulkheads
+        .iter()
+        .copied()
+        .filter(|&x| x > aft && x < fwd)
+        .collect();
+    let past_aft = bulkheads.iter().copied().rfind(|&x| x <= aft);
+    let past_fwd = bulkheads.iter().copied().find(|&x| x >= fwd);
+    for &x in bulkheads.iter().filter(|&&x| !(x > aft && x < fwd)) {
+        res.warnings
+            .push(Msg::new(Key::FloodableWarnBulkheadOutside).arg("x", format!("{x:.3}")));
+    }
+    let not_judged = |c: &mut CompartmentCheck, xs: &[f64]| {
+        let x = xs
+            .iter()
+            .map(|x| format!("{x:.3}"))
+            .collect::<Vec<_>>()
+            .join(" / ");
+        c.floodable = None;
+        c.permissible = None;
+        c.passed = None;
+        c.reason = Some(
+            Msg::new(Key::FloodableCheckBulkheadOutside)
+                .arg("x", x)
+                .arg("aft", format!("{aft:.3}"))
+                .arg("fwd", format!("{fwd:.3}")),
+        );
+    };
+    for curve in &mut res.curves {
+        if bulkheads.is_empty() {
+            curve.checks.clear();
+            continue;
+        }
+        let mut checks = check_compartments(curve, &inside, aft, fwd, factor);
+        let last = checks.len() - 1;
+        match (past_aft, past_fwd) {
+            (Some(a), Some(f)) if last == 0 => not_judged(&mut checks[0], &[a, f]),
+            (a, f) => {
+                if let Some(a) = a {
+                    not_judged(&mut checks[0], &[a]);
+                }
+                if let Some(f) = f {
+                    not_judged(&mut checks[last], &[f]);
+                }
+            }
+        }
+        curve.checks = checks;
+    }
+    Ok(())
 }
 
 /// Floodable length curves of a refined hull at the loading `p`.
@@ -2093,5 +2216,206 @@ mod tests {
         };
         let out = svg(&res, "Far");
         assert!(out.len() < 100_000, "{} bytes", out.len());
+    }
+
+    fn outside_warnings(res: &FloodableResult) -> usize {
+        res.warnings
+            .iter()
+            .filter(|w| w.key() == Some(Key::FloodableWarnBulkheadOutside))
+            .count()
+    }
+
+    /// Re-judging finished curves gives exactly what computing them with the bulkheads gives.
+    #[test]
+    fn recheck_matches_compute() {
+        let hull = barge_hull();
+        let p = barge_particulars(0.8);
+        let with = compute(&hull, &p, &check_opts(vec![3.0, 6.5], Some(0.5))).unwrap();
+        let mut later = compute(&hull, &p, &check_opts(vec![], None)).unwrap();
+        recheck(&mut later, Some(0.5), &[3.0, 6.5]).unwrap();
+        assert_eq!(later.curves, with.curves);
+        assert_eq!(later.factor, with.factor);
+        assert_eq!(later.warnings, with.warnings);
+    }
+
+    #[test]
+    fn recheck_twice_is_idempotent() {
+        let hull = barge_hull();
+        let mut res = compute(&hull, &barge_particulars(0.8), &check_opts(vec![], None)).unwrap();
+        recheck(&mut res, Some(0.5), &[5.0, 12.0]).unwrap();
+        let once = res.clone();
+        recheck(&mut res, Some(0.5), &[5.0, 12.0]).unwrap();
+        assert_eq!(res, once);
+        assert_eq!(outside_warnings(&res), 1);
+    }
+
+    /// A saved bulkhead past a hull end is left out: the end compartment on that side is not judged, and says why.
+    #[test]
+    fn saved_bulkhead_outside_the_hull_is_not_judged() {
+        let hull = barge_hull();
+        let mut res = compute(&hull, &barge_particulars(0.8), &check_opts(vec![], None)).unwrap();
+        recheck(&mut res, Some(0.5), &[5.0, L + 1.0]).unwrap();
+        let checks = &res.curves[0].checks;
+        assert_eq!(checks.len(), 2);
+        let last = checks.last().unwrap();
+        assert_eq!((last.x_aft, last.x_fwd), (5.0, L));
+        assert_eq!(last.passed, None);
+        assert_eq!(last.permissible, None);
+        assert_eq!(last.floodable, None);
+        let reason = last.reason.as_ref().unwrap();
+        assert_eq!(reason.key(), Some(Key::FloodableCheckBulkheadOutside));
+        assert!(
+            reason.render(crate::i18n::Tr::default()).contains("11"),
+            "{reason:?}"
+        );
+        assert!(checks[0].passed.is_some());
+        assert_eq!(outside_warnings(&res), 1);
+    }
+
+    #[test]
+    fn recheck_refuses_unordered() {
+        let hull = barge_hull();
+        let mut res = compute(&hull, &barge_particulars(0.8), &check_opts(vec![], None)).unwrap();
+        let err = recheck(&mut res, None, &[6.0, 3.0]).unwrap_err();
+        assert!(err.contains("bulkhead"), "{err}");
+        let err = recheck(&mut res, None, &[f64::NAN]).unwrap_err();
+        assert!(err.contains("bulkhead"), "{err}");
+        let err = recheck(&mut res, Some(1.5), &[5.0]).unwrap_err();
+        assert!(err.contains("factor of subdivision"), "{err}");
+    }
+
+    #[test]
+    fn recheck_with_no_bulkheads_clears_checks() {
+        let hull = barge_hull();
+        let mut res = compute(&hull, &barge_particulars(0.8), &check_opts(vec![], None)).unwrap();
+        recheck(&mut res, Some(0.5), &[3.0, 12.0]).unwrap();
+        recheck(&mut res, None, &[]).unwrap();
+        assert!(res.curves.iter().all(|c| c.checks.is_empty()));
+        assert_eq!(outside_warnings(&res), 0);
+        assert_eq!(res.factor, None);
+    }
+
+    #[test]
+    fn two_outside_past_the_fwd_end() {
+        let hull = barge_hull();
+        let mut res = compute(&hull, &barge_particulars(0.8), &check_opts(vec![], None)).unwrap();
+        recheck(&mut res, None, &[5.0, 13.0, 17.0]).unwrap();
+        let checks = &res.curves[0].checks;
+        assert_eq!(checks.len(), 2);
+        let reason = checks[1].reason.as_ref().unwrap();
+        assert_eq!(reason.key(), Some(Key::FloodableCheckBulkheadOutside));
+        let text = reason.render(crate::i18n::Tr::default());
+        assert!(text.contains("13") && !text.contains("17"), "{text}");
+        assert_eq!(outside_warnings(&res), 2);
+    }
+
+    #[test]
+    fn outside_both_ends() {
+        let hull = barge_hull();
+        let mut res = compute(&hull, &barge_particulars(0.8), &check_opts(vec![], None)).unwrap();
+        recheck(&mut res, None, &[-2.0, 14.0]).unwrap();
+        let checks = &res.curves[0].checks;
+        assert_eq!(checks.len(), 1);
+        assert_eq!((checks[0].x_aft, checks[0].x_fwd), (0.0, L));
+        assert_eq!(checks[0].passed, None);
+        let text = checks[0]
+            .reason
+            .as_ref()
+            .unwrap()
+            .render(crate::i18n::Tr::default());
+        assert!(text.contains("-2") && text.contains("14"), "{text}");
+        assert_eq!(outside_warnings(&res), 2);
+    }
+
+    #[test]
+    fn recheck_matches_compute_on_the_demo_hull() {
+        let surface = crate::demo::demo_hull(false);
+        let hopts = HydroOptions::from_surface(
+            &surface,
+            SubdivisionOptions {
+                level: 2,
+                mode: SubdivisionMode::Loop,
+            },
+        );
+        let case = DamageCase::default();
+        let opts = FloodableOptions {
+            factor: Some(0.6),
+            bulkheads: vec![2.0, 5.5, 8.0],
+            ..FloodableOptions::default()
+        };
+        let with = evaluate(&surface, &hopts, &case, &opts).unwrap();
+        let mut later = evaluate(&surface, &hopts, &case, &curves_options(&opts)).unwrap();
+        recheck(&mut later, opts.factor, &opts.bulkheads).unwrap();
+        assert_eq!(later.curves, with.curves);
+        assert_eq!(later.factor, with.factor);
+        // Not the whole result: the margin line's points at one x come in no fixed order.
+        let layout = evaluate_layout(&surface, &hopts, &case, &opts).unwrap();
+        assert_eq!(layout.curves, with.curves);
+        assert_eq!(layout.factor, with.factor);
+        assert_eq!(layout.warnings, with.warnings);
+    }
+
+    #[test]
+    fn evaluate_layout_survives_a_bulkhead_past_the_end() {
+        let (surface, hopts) = barge_surface_options();
+        let case = DamageCase {
+            displacement_t: Some(L * B * 0.8),
+            kg: Some(1.0),
+            lcg: Some(0.5 * L),
+            water_density: Some(1.0),
+            ..DamageCase::default()
+        };
+        let opts = check_opts(vec![5.0, L + 1.0], Some(0.5));
+        let err = evaluate(&surface, &hopts, &case, &opts).unwrap_err();
+        assert!(err.contains("bulkhead"), "{err}");
+        let res = evaluate_layout(&surface, &hopts, &case, &opts).unwrap();
+        assert_eq!(res.curves[0].checks.len(), 2);
+        assert_eq!(outside_warnings(&res), 1);
+        // A bad order still fails before any curve is drawn.
+        let err = evaluate_layout(&surface, &hopts, &case, &check_opts(vec![6.0, 3.0], None))
+            .unwrap_err();
+        assert!(err.contains("bulkhead"), "{err}");
+    }
+
+    #[test]
+    fn validate_layout_checks_order_but_not_hull_bounds() {
+        assert!(validate_layout(&check_opts(vec![-5.0, 100.0], Some(1.0))).is_ok());
+        assert!(validate_layout(&check_opts(vec![3.0, 3.0], None)).is_err());
+        assert!(validate_layout(&check_opts(vec![f64::INFINITY], None)).is_err());
+        let bad_mu = FloodableOptions {
+            permeabilities: vec![1.5],
+            ..FloodableOptions::default()
+        };
+        assert!(validate_layout(&bad_mu)
+            .unwrap_err()
+            .contains("permeability"));
+    }
+
+    #[test]
+    fn curves_options_drop_the_check() {
+        let opts = check_opts(vec![1.0, 2.0], Some(0.5));
+        let c = curves_options(&opts);
+        assert_eq!(c.factor, None);
+        assert!(c.bulkheads.is_empty());
+        assert_eq!(c.permeabilities, opts.permeabilities);
+    }
+
+    #[test]
+    fn settings_flatten_the_options() {
+        let s = FloodableSettings {
+            condition: Some("Departure".into()),
+            options: check_opts(vec![3.0], Some(0.5)),
+        };
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["condition"], "Departure");
+        assert_eq!(v["bulkheads"][0], 3.0);
+        let back: FloodableSettings = serde_json::from_value(v).unwrap();
+        assert_eq!(back, s);
+        let partial: FloodableSettings = serde_json::from_str(r#"{"bulkheads": [3.0]}"#).unwrap();
+        assert_eq!(partial.condition, None);
+        assert_eq!(
+            partial.options.permeabilities,
+            DEFAULT_PERMEABILITIES.to_vec()
+        );
     }
 }
