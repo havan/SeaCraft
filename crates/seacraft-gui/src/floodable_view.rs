@@ -220,7 +220,22 @@ pub fn show(
         if res.curves.iter().all(|c| c.points.is_empty()) {
             return;
         }
-        plot = Some(draw_plot(ui, res, state, tr));
+        // The layout as this frame's inputs left it, so a plot edit keeps them.
+        let latest = actions
+            .iter()
+            .rev()
+            .find_map(|a| match a {
+                FloodableAction::SetSettings(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| p.settings.clone());
+        let (response, edit) = draw_plot(ui, res, &latest, state, tr);
+        if let Some(bulkheads) = edit {
+            let mut s = latest;
+            s.options.bulkheads = bulkheads;
+            actions.push(FloodableAction::SetSettings(s));
+        }
+        plot = Some(response);
         results(ui, res, tr);
     });
     (actions, plot)
@@ -304,28 +319,60 @@ pub fn length_top(res: &FloodableResult) -> f64 {
     1.08 * longest
 }
 
-/// The bulkheads drawn: those of a drag in progress, else the judged ones.
-fn drawn_bulkheads(res: &FloodableResult, state: &FloodableViewState) -> Vec<f64> {
-    if let Some(d) = &state.drag {
-        return d.preview.clone();
+/// Where bulkhead `i` of `list` may go: the minimum gap from its neighbours and from the hull's ends.
+/// `None` when it is outside the hull or already closer than the gap to a neighbour or an end, so it does
+/// not move (it would jump on the first frame of the drag).
+pub fn drag_bounds(list: &[f64], i: usize, hull_ends: (f64, f64)) -> Option<(f64, f64)> {
+    let (aft, fwd) = hull_ends;
+    let x = *list.get(i)?;
+    if !(x > aft && x < fwd) {
+        return None;
     }
-    // The judged compartments' inner bounds are the bulkheads inside the hull.
-    res.curves.first().map_or_else(Vec::new, |c| {
-        c.checks.iter().skip(1).map(|k| k.x_aft).collect()
+    let mut lo = aft + MIN_GAP_M;
+    let mut hi = fwd - MIN_GAP_M;
+    if i > 0 {
+        lo = lo.max(list[i - 1] + MIN_GAP_M);
+    }
+    if let Some(next) = list.get(i + 1) {
+        hi = hi.min(next - MIN_GAP_M);
+    }
+    (lo <= x && x <= hi).then_some((lo, hi))
+}
+
+/// The bulkheads with one more at `x`, when it is inside the hull and the minimum gap from the others.
+pub fn with_bulkhead_at(list: &[f64], x: f64, hull_ends: (f64, f64)) -> Option<(Vec<f64>, usize)> {
+    let (aft, fwd) = hull_ends;
+    let room = x >= aft + MIN_GAP_M
+        && x <= fwd - MIN_GAP_M
+        && list.iter().all(|b| (b - x).abs() >= MIN_GAP_M);
+    room.then(|| {
+        let mut out = list.to_vec();
+        let at = insert_bulkhead(&mut out, x);
+        (out, at)
     })
 }
 
 /// The plot: the curves, the permissible curve and the compartments' triangles over the hull's profile and
 /// margin line, all against model x, with the bulkheads as verticals across both.
+///
+/// A bulkhead drags along it (one edit on release, Escape cancels), a click selects one, Ctrl+click adds one
+/// and Delete removes the selected one. Returns where it was drawn, and the new bulkheads when they changed.
 fn draw_plot(
     ui: &mut egui::Ui,
     res: &FloodableResult,
-    state: &FloodableViewState,
+    settings: &FloodableSettings,
+    state: &mut FloodableViewState,
     tr: Tr,
-) -> PlotResponse {
+) -> (PlotResponse, Option<Vec<f64>>) {
     let width = ui.available_width().max(200.0);
     let height = (ui.available_height() * 0.62).clamp(180.0, 380.0);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    // A fixed id, so the drag survives the plot moving or resizing under it.
+    let response = ui.interact(
+        rect,
+        egui::Id::unique("floodable_plot"),
+        egui::Sense::click_and_drag(),
+    );
     let painter = ui.painter_at(rect);
     let font = egui::FontId::proportional(theme::SMALL_SIZE);
     let plot = egui::Rect::from_min_max(
@@ -523,19 +570,93 @@ fn draw_plot(
         theme::FLOOD_MARGIN,
     );
 
-    // The bulkheads, across both bands.
-    let bulkheads = drawn_bulkheads(res, state);
-    let pointer = response.hover_pos();
-    let hovered_bulkhead = pointer.and_then(|p| {
-        bulkheads
-            .iter()
+    // The bulkheads, across both bands: the saved ones, or a drag's preview.
+    let hull_ends = (res.hull_x_aft, res.hull_x_fwd);
+    let saved = &settings.options.bulkheads;
+    let near = |list: &[f64], sx: f32| {
+        list.iter()
             .enumerate()
             .filter(|(_, &x)| x > res.hull_x_aft && x < res.hull_x_fwd)
-            .map(|(i, &x)| (i, (t.x_to_screen(x) - p.x).abs()))
+            .map(|(i, &x)| (i, (t.x_to_screen(x) - sx).abs()))
             .filter(|(_, d)| *d <= BULKHEAD_GRAB_POINTS)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
-    });
+    };
+    let mut edit = None;
+    if response.drag_started() {
+        let origin = ui.input(|i| i.pointer.press_origin());
+        if let Some(i) = origin.and_then(|o| near(saved, o.x)) {
+            state.selected = Some(i);
+            if drag_bounds(saved, i, hull_ends).is_some() {
+                state.drag = Some(BulkheadDrag {
+                    index: i,
+                    preview: saved.clone(),
+                    length_top,
+                });
+            }
+        }
+    }
+    if state.drag.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        state.drag = None;
+    }
+    if let Some(d) = state.drag.as_mut() {
+        if let (Some(p), Some((lo, hi))) = (
+            response.interact_pointer_pos(),
+            drag_bounds(saved, d.index, hull_ends),
+        ) {
+            d.preview[d.index] = t.screen_to_x(p.x).clamp(lo, hi);
+        }
+        if response.drag_stopped() {
+            if d.preview != *saved {
+                edit = Some(d.preview.clone());
+            }
+            state.drag = None;
+        } else if !response.dragged() {
+            // The drag ended without a release here (egui dropped it): nothing is written.
+            state.drag = None;
+        }
+    }
+    if response.clicked() {
+        let p = response.interact_pointer_pos();
+        let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+        match p.and_then(|p| near(saved, p.x)) {
+            Some(i) => state.selected = Some(i),
+            None if ctrl => {
+                let added = p
+                    .filter(|p| plot.contains(*p))
+                    .and_then(|p| with_bulkhead_at(saved, t.screen_to_x(p.x), hull_ends));
+                if let Some((list, at)) = added {
+                    state.selected = Some(at);
+                    edit = Some(list);
+                }
+            }
+            None => state.selected = None,
+        }
+    }
+    // Delete removes the selected bulkhead, unless a field has the keyboard.
+    if let Some(i) = state.selected.filter(|&i| i < saved.len()) {
+        let delete = !ui.ctx().egui_wants_keyboard_input()
+            && ui.input_mut(|inp| {
+                inp.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                    || inp.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+            });
+        if delete && edit.is_none() {
+            let mut list = saved.clone();
+            list.remove(i);
+            state.selected = None;
+            edit = Some(list);
+        }
+    }
+    let bulkheads = state.drag.as_ref().map_or(saved, |d| &d.preview);
+    let pointer = response.hover_pos();
+    let hovered_bulkhead = if state.drag.is_some() {
+        None
+    } else {
+        pointer.and_then(|p| near(saved, p.x))
+    };
+    if hovered_bulkhead.is_some() || state.drag.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
     for (i, &x) in bulkheads.iter().enumerate() {
         if !(x > res.hull_x_aft && x < res.hull_x_fwd) {
             continue;
@@ -581,11 +702,14 @@ fn draw_plot(
         }
     }
 
-    PlotResponse {
-        rect,
-        to_screen: t,
-        hovered_bulkhead,
-    }
+    (
+        PlotResponse {
+            rect,
+            to_screen: t,
+            hovered_bulkhead,
+        },
+        edit,
+    )
 }
 
 /// How near (points) the pointer must be to a bulkhead's line to take hold of it.

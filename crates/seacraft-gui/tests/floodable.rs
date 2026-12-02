@@ -374,18 +374,22 @@ fn text_at(out: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
 fn interactive(settings: Option<FloodableSettings>) -> (egui::Context, App, Clock) {
     let (ctx, mut app, _) = shown();
     app.project_mut_for_test().floodable = settings;
-    // Every job ended, so no result lands between finding a widget and clicking it (it could move).
+    // Every job ended, so no result lands between finding a widget and clicking it (it could move). The
+    // app debounces its recomputes on the wall clock (up to 300 ms), so idle must last longer than that.
     let mut clock = Clock(10.0);
-    let mut idle = 0;
-    for _ in 0..1500 {
+    let mut since: Option<std::time::Instant> = None;
+    for _ in 0..3000 {
         clock.frame(&ctx, &mut app, Vec::new());
-        idle = if app.jobs_busy() { 0 } else { idle + 1 };
-        if idle >= 5 {
+        if app.jobs_busy() {
+            since = None;
+        } else if since.get_or_insert_with(std::time::Instant::now).elapsed()
+            >= Duration::from_millis(500)
+        {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(idle >= 5, "the jobs never settled");
+    assert!(!app.jobs_busy(), "the jobs never settled");
     (ctx, app, clock)
 }
 
@@ -635,5 +639,220 @@ fn an_over_length_triangle_fits_the_plot() {
         for q in pts {
             assert!(rect.expand(0.5).contains(*q), "{q:?} outside {rect:?}");
         }
+    }
+}
+
+// ---- 6: dragging bulkheads -------------------------------------------------
+
+fn press_with(pos: egui::Pos2, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    }
+}
+
+/// The hull's ends as the view has them.
+fn hull_ends(app: &App) -> (f64, f64) {
+    let (res, _) = app.floodable_shown().unwrap();
+    (res.hull_x_aft, res.hull_x_fwd)
+}
+
+/// The view with two bulkheads at a third and two thirds of the hull, settled.
+fn two_bulkheads() -> (egui::Context, App, Clock, [f64; 2]) {
+    let (_, app0, _) = shown();
+    let (aft, fwd) = hull_ends(&app0);
+    drop(app0);
+    let xs = [aft + (fwd - aft) / 3.0, aft + 2.0 * (fwd - aft) / 3.0];
+    let (ctx, app, clock) = interactive(layout(|s| s.options.bulkheads = xs.to_vec()));
+    (ctx, app, clock, xs)
+}
+
+/// Where bulkhead `x` crosses the middle of the curves' band.
+fn on_bulkhead(app: &App, x: f64) -> egui::Pos2 {
+    let t = app.floodable_drawn().expect("plot drawn").to_screen;
+    egui::pos2(t.x_to_screen(x), 0.5 * (t.top + t.base))
+}
+
+fn bulkheads(app: &App) -> Vec<f64> {
+    app.project()
+        .floodable
+        .as_ref()
+        .map_or_else(Vec::new, |s| s.options.bulkheads.clone())
+}
+
+impl Clock {
+    /// Press at `from`, move by `dx` in steps (the frame after each move returned), without releasing.
+    fn drag_to(
+        &mut self,
+        ctx: &egui::Context,
+        app: &mut App,
+        from: egui::Pos2,
+        dx: f32,
+    ) -> egui::FullOutput {
+        self.frame(ctx, app, vec![egui::Event::PointerMoved(from)]);
+        self.frame(ctx, app, vec![press(from, true)]);
+        let mut out = self.frame(ctx, app, Vec::new());
+        for k in 1..=12 {
+            let p = from + egui::vec2(dx * k as f32 / 12.0, 0.0);
+            out = self.frame(ctx, app, vec![egui::Event::PointerMoved(p)]);
+        }
+        out
+    }
+
+    fn drag(&mut self, ctx: &egui::Context, app: &mut App, from: egui::Pos2, dx: f32) {
+        self.drag_to(ctx, app, from, dx);
+        self.frame(ctx, app, vec![press(from + egui::vec2(dx, 0.0), false)]);
+        self.frame(ctx, app, Vec::new());
+    }
+}
+
+#[test]
+fn dragging_moves_a_bulkhead_in_one_undo_step() {
+    let (ctx, mut app, mut clock, xs) = two_bulkheads();
+    let rev = app.floodable_result_rev();
+    let m_per_pt = app.floodable_drawn().unwrap().to_screen.m_per_point();
+    let from = on_bulkhead(&app, xs[0]);
+    clock.drag(&ctx, &mut app, from, 40.0);
+    let now = bulkheads(&app);
+    assert_eq!(now.len(), 2);
+    assert!(
+        (now[0] - (xs[0] + 40.0 * m_per_pt)).abs() <= m_per_pt,
+        "{} not {} + 40 pt",
+        now[0],
+        xs[0]
+    );
+    assert_eq!(now[1], xs[1]);
+    assert_eq!(app.floodable_result_rev(), rev, "a drag starts no job");
+    assert!(!app.floodable_busy());
+    app.undo();
+    assert_eq!(bulkheads(&app), xs.to_vec(), "one undo step");
+}
+
+#[test]
+fn the_table_follows_during_a_drag() {
+    let (ctx, mut app, mut clock, xs) = two_bulkheads();
+    let (aft, _) = hull_ends(&app);
+    let from = on_bulkhead(&app, xs[0]);
+    clock.drag_to(&ctx, &mut app, from, 40.0);
+    let (res, _) = app.floodable_shown().unwrap();
+    let k = &res.curves[0].checks[0];
+    assert!(k.x_fwd > xs[0] + 1e-6, "the preview is judged: {}", k.x_fwd);
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    let length = format!("{:.3}", k.x_fwd - aft);
+    assert!(drawn(&out, &length), "{length}: {:?}", texts(&out));
+    assert_eq!(bulkheads(&app), xs.to_vec(), "nothing written mid-drag");
+}
+
+#[test]
+fn a_drag_stops_at_its_neighbour() {
+    let (ctx, mut app, mut clock, xs) = two_bulkheads();
+    let from = on_bulkhead(&app, xs[0]);
+    let far = app.floodable_drawn().unwrap().rect.right() - from.x - 2.0;
+    clock.drag(&ctx, &mut app, from, far);
+    let now = bulkheads(&app);
+    assert!((now[0] - (xs[1] - 0.01)).abs() < 1e-9, "{now:?}");
+    assert!(now[0] < now[1]);
+}
+
+#[test]
+fn escape_cancels_a_drag() {
+    let (ctx, mut app, mut clock, xs) = two_bulkheads();
+    let from = on_bulkhead(&app, xs[0]);
+    clock.drag_to(&ctx, &mut app, from, 40.0);
+    clock.frame(&ctx, &mut app, vec![key(egui::Key::Escape, true)]);
+    clock.frame(&ctx, &mut app, vec![key(egui::Key::Escape, false)]);
+    clock.frame(
+        &ctx,
+        &mut app,
+        vec![press(from + egui::vec2(40.0, 0.0), false)],
+    );
+    clock.frame(&ctx, &mut app, Vec::new());
+    assert_eq!(bulkheads(&app), xs.to_vec());
+    assert!(app.floodable_state().drag.is_none());
+    let (res, _) = app.floodable_shown().unwrap();
+    assert!((res.curves[0].checks[0].x_fwd - xs[0]).abs() < 1e-9);
+}
+
+#[test]
+fn ctrl_click_adds_and_delete_removes() {
+    let (ctx, mut app, mut clock, xs) = two_bulkheads();
+    let t = app.floodable_drawn().unwrap().to_screen;
+    let at = egui::pos2(
+        0.5 * (t.x_to_screen(xs[0]) + t.x_to_screen(xs[1])),
+        0.5 * (t.top + t.base),
+    );
+    let x = t.screen_to_x(at.x);
+    let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    clock.frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::ModifiersChanged(ctrl),
+        ],
+    );
+    clock.frame(&ctx, &mut app, vec![press_with(at, true, ctrl)]);
+    clock.frame(&ctx, &mut app, vec![press_with(at, false, ctrl)]);
+    clock.frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+    );
+    clock.frame(&ctx, &mut app, Vec::new());
+    let now = bulkheads(&app);
+    assert_eq!(now.len(), 3, "{now:?}");
+    assert!((now[1] - x).abs() < 1e-9, "{now:?} {x}");
+    assert_eq!(
+        app.floodable_state().selected,
+        Some(1),
+        "the new one is selected"
+    );
+
+    clock.frame(&ctx, &mut app, vec![key(egui::Key::Delete, true)]);
+    clock.frame(&ctx, &mut app, vec![key(egui::Key::Delete, false)]);
+    assert_eq!(bulkheads(&app), xs.to_vec());
+    app.undo();
+    assert_eq!(bulkheads(&app).len(), 3, "the delete was one step");
+    app.undo();
+    assert_eq!(bulkheads(&app), xs.to_vec(), "the add was one step");
+}
+
+#[test]
+fn clicking_a_bulkhead_selects_it() {
+    let (ctx, mut app, mut clock, xs) = two_bulkheads();
+    let on = on_bulkhead(&app, xs[1]);
+    clock.click(&ctx, &mut app, on);
+    assert_eq!(app.floodable_state().selected, Some(1));
+    assert_eq!(bulkheads(&app), xs.to_vec(), "a click moves nothing");
+}
+
+#[test]
+fn delete_while_typing_does_nothing() {
+    let (ctx, mut app, mut clock, xs) = two_bulkheads();
+    let on = on_bulkhead(&app, xs[0]);
+    clock.click(&ctx, &mut app, on);
+    assert_eq!(app.floodable_state().selected, Some(0));
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    let field = text_at(&out, "0.60, 0.85, 0.95").unwrap();
+    clock.click(&ctx, &mut app, field.center());
+    clock.frame(&ctx, &mut app, vec![key(egui::Key::Delete, true)]);
+    clock.frame(&ctx, &mut app, vec![key(egui::Key::Delete, false)]);
+    assert_eq!(bulkheads(&app), xs.to_vec());
+}
+
+#[test]
+fn too_close_saved_bulkheads_do_not_panic() {
+    let (_, app0, _) = shown();
+    let (aft, fwd) = hull_ends(&app0);
+    drop(app0);
+    let x = 0.5 * (aft + fwd);
+    let xs = vec![x, x + 0.005];
+    let (ctx, mut app, mut clock) = interactive(layout(|s| s.options.bulkheads = xs.clone()));
+    for (i, dx) in [(0, 30.0), (1, -30.0), (0, -30.0)] {
+        let from = on_bulkhead(&app, xs[i]);
+        clock.drag(&ctx, &mut app, from, dx);
+        assert_eq!(bulkheads(&app), xs, "drag {i} by {dx}");
     }
 }
