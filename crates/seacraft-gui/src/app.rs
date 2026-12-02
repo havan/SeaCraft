@@ -5807,16 +5807,23 @@ impl App {
             }
         };
         let level = self.level;
-        let mut hopts = self.hydro.options.clone();
-        hopts.subdivision = seacraft_core::subdiv::SubdivisionOptions {
-            level,
-            mode: self.mode,
-        };
+        let hopts = self.floodable_hydro_options(level);
         let opts = seacraft_core::floodable::curves_options(&s.options);
         self.floodable_track.start(key, move || {
             seacraft_core::floodable::evaluate(&surface, &hopts, &case, &opts)
                 .map(|result| crate::floodable_view::FloodableOut { result, level })
         });
+    }
+
+    /// The hydrostatic options the floodable length is measured with: the window's (water, appendages,
+    /// design draft) on the mesh refined to `level` in the window's mode.
+    pub(crate) fn floodable_hydro_options(&self, level: u8) -> HydroOptions {
+        let mut hopts = self.hydro.options.clone();
+        hopts.subdivision = seacraft_core::subdiv::SubdivisionOptions {
+            level,
+            mode: self.mode,
+        };
+        hopts
     }
 
     /// Compute the curves for the current inputs now (Recalculate, F5), Auto-recalculate or not; with an
