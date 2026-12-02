@@ -133,6 +133,12 @@ pub fn show(
             }
         });
     });
+    let mut settings = p.settings.clone();
+    let mut edited = inputs(ui, state, &mut settings, p.conditions, tr);
+    edited |= bulkhead_list(ui, state, &mut settings, p.hull_ends, tr);
+    if edited {
+        actions.push(FloodableAction::SetSettings(settings));
+    }
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut state.auto_recalculate, tr.s(Key::FloodableViewAuto))
             .on_hover_text(tr.s(Key::FloodableViewAutoTip));
@@ -149,6 +155,34 @@ pub fn show(
             .clicked()
         {
             actions.push(FloodableAction::Recalculate);
+        }
+        if ui
+            .add_enabled(
+                p.current,
+                egui::Button::new(tr.s(Key::FloodableViewExportSvg)),
+            )
+            .on_hover_text(tr.s(Key::FloodableViewExportSvgTip))
+            .clicked()
+        {
+            actions.push(FloodableAction::ExportSvg);
+        }
+        let has_table = p
+            .shown
+            .and_then(|r| r.curves.first())
+            .is_some_and(|c| !c.checks.is_empty());
+        if ui
+            .add_enabled(has_table, egui::Button::new(tr.s(Key::AnalysisBtnCopyCsv)))
+            .clicked()
+        {
+            actions.push(FloodableAction::CopyCsv);
+        }
+        if p.saved
+            && ui
+                .button(tr.s(Key::FloodableViewRemove))
+                .on_hover_text(tr.s(Key::FloodableViewRemoveTip))
+                .clicked()
+        {
+            actions.push(FloodableAction::Remove);
         }
         if p.busy {
             ui.spinner();
@@ -185,6 +219,242 @@ pub fn show(
         results(ui, res, tr);
     });
     actions
+}
+
+/// The smallest gap the view leaves between two bulkheads, or a bulkhead and a hull end (m).
+pub const MIN_GAP_M: f64 = 0.01;
+
+/// Permeabilities as the field shows them.
+fn permeabilities_text(mus: &[f64]) -> String {
+    mus.iter()
+        .map(|m| format!("{m:.2}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The typed permeabilities, or why they cannot be used.
+fn parse_permeabilities(text: &str, tr: Tr) -> Result<Vec<f64>, String> {
+    let mut out = Vec::new();
+    for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let mu: f64 = part
+            .parse()
+            .map_err(|_| tr.fmt(Key::FloodableViewPermNotNumber, &[("value", part)]))?;
+        if !(mu > 0.0 && mu <= 1.0) {
+            return Err(tr.fmt(Key::FloodableViewPermOutside, &[("value", part)]));
+        }
+        out.push(mu);
+    }
+    if out.is_empty() {
+        return Err(tr.s(Key::FloodableViewPermNone).to_owned());
+    }
+    Ok(out)
+}
+
+/// The loading, permeabilities, margin line and factor. Returns whether `settings` was edited.
+fn inputs(
+    ui: &mut egui::Ui,
+    state: &mut FloodableViewState,
+    settings: &mut FloodableSettings,
+    conditions: &[String],
+    tr: Tr,
+) -> bool {
+    // The text follows the layout when it changes from outside (undo, another project).
+    if state.permeabilities_seen != settings.options.permeabilities {
+        state.permeabilities_text = permeabilities_text(&settings.options.permeabilities);
+        state.permeabilities_seen = settings.options.permeabilities.clone();
+        state.permeabilities_error = None;
+    }
+    let mut edited = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr.s(Key::FloodableViewLoading));
+        let design = tr.s(Key::FloodableViewDesignDraft);
+        let selected = settings
+            .condition
+            .clone()
+            .unwrap_or_else(|| design.to_owned());
+        egui::ComboBox::from_id_salt("floodable_loading")
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                let mut pick = |ui: &mut egui::Ui, value: Option<String>, label: &str| {
+                    if ui
+                        .selectable_label(settings.condition == value, label)
+                        .clicked()
+                        && settings.condition != value
+                    {
+                        settings.condition = value;
+                        edited = true;
+                    }
+                };
+                pick(ui, None, design);
+                for name in conditions {
+                    pick(ui, Some(name.clone()), name);
+                }
+            });
+        ui.separator();
+        ui.label(tr.s(Key::FloodableViewPermeabilities))
+            .on_hover_text(tr.s(Key::FloodableViewPermeabilitiesTip));
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut state.permeabilities_text)
+                .id_salt("floodable_permeabilities")
+                .desired_width(140.0),
+        );
+        if field.changed() {
+            match parse_permeabilities(&state.permeabilities_text, tr) {
+                Ok(mus) => {
+                    state.permeabilities_error = None;
+                    if mus != settings.options.permeabilities {
+                        state.permeabilities_seen = mus.clone();
+                        settings.options.permeabilities = mus;
+                        edited = true;
+                    }
+                }
+                Err(e) => state.permeabilities_error = Some(e),
+            }
+        }
+        ui.separator();
+        ui.label(tr.s(Key::FloodableSvgMarginLine))
+            .on_hover_text(tr.s(Key::FloodableViewMarginTip));
+        edited |= ui
+            .add(
+                theme::num(&mut settings.options.margin_m)
+                    .range(0.0..=2.0)
+                    .speed(0.001)
+                    .fixed_decimals(3)
+                    .suffix(" m")
+                    .clamp_existing_to_range(false),
+            )
+            .changed();
+        ui.separator();
+        let mut has_factor = settings.options.factor.is_some();
+        if ui
+            .checkbox(&mut has_factor, tr.s(Key::FloodableViewFactor))
+            .on_hover_text(tr.s(Key::FloodableViewFactorTip))
+            .changed()
+        {
+            settings.options.factor = has_factor.then_some(1.0);
+            edited = true;
+        }
+        if let Some(f) = settings.options.factor.as_mut() {
+            edited |= ui
+                .add(
+                    theme::num(f)
+                        .range(0.01..=1.0)
+                        .speed(0.01)
+                        .fixed_decimals(2)
+                        .clamp_existing_to_range(false),
+                )
+                .changed();
+        }
+    });
+    if let Some(e) = &state.permeabilities_error {
+        ui.colored_label(theme::FAIL, e);
+    }
+    edited
+}
+
+/// Where a new bulkhead goes: the middle of the longest compartment inside the hull, when it leaves the
+/// minimum gap on both sides.
+pub fn new_bulkhead(bulkheads: &[f64], hull_ends: (f64, f64)) -> Option<f64> {
+    let (aft, fwd) = hull_ends;
+    let mut bounds = vec![aft];
+    bounds.extend(bulkheads.iter().copied().filter(|&x| x > aft && x < fwd));
+    bounds.push(fwd);
+    let (a, b) = bounds
+        .windows(2)
+        .map(|w| (w[0], w[1]))
+        .max_by(|p, q| (p.1 - p.0).total_cmp(&(q.1 - q.0)))?;
+    (b - a > 2.0 * MIN_GAP_M).then_some(0.5 * (a + b))
+}
+
+/// Insert `x` in order.
+pub fn insert_bulkhead(bulkheads: &mut Vec<f64>, x: f64) -> usize {
+    let at = bulkheads.partition_point(|&b| b < x);
+    bulkheads.insert(at, x);
+    at
+}
+
+/// The bulkheads, each a position you can drag or type, ×, and + Add. A typed position stays between its
+/// neighbours, the minimum gap away. Returns whether `settings` was edited.
+fn bulkhead_list(
+    ui: &mut egui::Ui,
+    state: &mut FloodableViewState,
+    settings: &mut FloodableSettings,
+    hull_ends: Option<(f64, f64)>,
+    tr: Tr,
+) -> bool {
+    let mut edited = false;
+    let list = &mut settings.options.bulkheads;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr.s(Key::FloodableViewBulkheads))
+            .on_hover_text(tr.s(Key::FloodableViewBulkheadsTip));
+        let mut remove = None;
+        for i in 0..list.len() {
+            let mut x = list[i];
+            let selected = state.selected == Some(i);
+            let r = ui.add(
+                theme::num(&mut x)
+                    .speed(0.01)
+                    .fixed_decimals(3)
+                    .suffix(" m")
+                    .clamp_existing_to_range(false),
+            );
+            if selected {
+                ui.painter().rect_stroke(
+                    r.rect.expand(1.0),
+                    3.0,
+                    egui::Stroke::new(1.0, theme::FLOOD_BULKHEAD_ACTIVE),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            if r.gained_focus() || r.drag_started() || r.clicked() {
+                state.selected = Some(i);
+            }
+            if r.changed() && x.is_finite() {
+                let lo = if i > 0 {
+                    list[i - 1] + MIN_GAP_M
+                } else {
+                    f64::NEG_INFINITY
+                };
+                let hi = list.get(i + 1).map_or(f64::INFINITY, |n| n - MIN_GAP_M);
+                // Saved bulkheads closer than the gap cannot move without passing a neighbour.
+                if lo <= hi {
+                    let x = x.clamp(lo, hi);
+                    if x != list[i] {
+                        list[i] = x;
+                        edited = true;
+                    }
+                }
+            }
+            if ui
+                .small_button("×")
+                .on_hover_text(tr.s(Key::FloodableViewRemoveBulkheadTip))
+                .clicked()
+            {
+                remove = Some(i);
+            }
+        }
+        if let Some(i) = remove {
+            list.remove(i);
+            state.selected = match state.selected {
+                Some(s) if s == i => None,
+                Some(s) if s > i => Some(s - 1),
+                other => other,
+            };
+            edited = true;
+        }
+        let at = hull_ends.and_then(|ends| new_bulkhead(list, ends));
+        if ui
+            .add_enabled(at.is_some(), egui::Button::new(tr.s(Key::FloodableViewAdd)))
+            .on_hover_text(tr.s(Key::FloodableViewAddTip))
+            .clicked()
+        {
+            if let Some(x) = at {
+                state.selected = Some(insert_bulkhead(list, x));
+                edited = true;
+            }
+        }
+    });
+    edited
 }
 
 /// The compartments table under the plot, or a line saying there are no bulkheads.

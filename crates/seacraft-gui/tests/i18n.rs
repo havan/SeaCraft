@@ -683,6 +683,26 @@ fn analysis_views_and_builder_panels_render_in_turkish() {
     w.app.set_heel_view_open(false);
     w.frame(vec![]);
 
+    // Floodable length view: its inputs are drawn before any curve is computed.
+    w.app.set_floodable_view_open(true);
+    w.frame(vec![]);
+    for text in [
+        "Su alabilir boy",
+        "Perdeler",
+        "Geçirgenlikler μ",
+        "Sınır hattı",
+        "Bölme faktörü",
+        "Tasarım su çekimi",
+        "Otomatik yeniden hesapla",
+    ] {
+        assert!(
+            w.shows_substring(text) || w.paints_substring(text),
+            "expected Turkish Floodable length view text `{text}`"
+        );
+    }
+    w.app.set_floodable_view_open(false);
+    w.frame(vec![]);
+
     // Heel view without KG (copy demo-hull.fef without sidecar): shows Turkish missing-KG hint.
     let no_kg_dir =
         std::env::temp_dir().join(format!("seacraft-gui-i18n-no-kg-{}", std::process::id()));

@@ -590,6 +590,8 @@ enum DialogKind {
     Panels,
     /// The current wave pattern, as PNG, SVG or VTI by the path's extension.
     WaveImage,
+    /// The current floodable length curves, as SVG.
+    FloodableSvg,
 }
 
 /// An action that may need to discard unsaved work first.
@@ -3616,6 +3618,10 @@ impl App {
                 .join(format!("{clean}-panels.pdf"))
                 .to_string_lossy()
                 .to_string(),
+            DialogKind::FloodableSvg => dir
+                .join(format!("{clean}-floodable.svg"))
+                .to_string_lossy()
+                .to_string(),
             DialogKind::WaveImage => {
                 let froude = self.wave_current().map_or(0.0, |w| w.field.froude);
                 dir.join(format!("{clean}-waves-fn{froude:.2}.png"))
@@ -3729,6 +3735,38 @@ impl App {
     /// `write_atomic`. Only a current pattern is saved: an out-of-date one writes nothing. The
     /// checks answer at once; the encoding (a quarter of a second for SVG or VTI at a million
     /// points) and the write run in a job, which logs "Saved wave pattern to …" when done.
+    /// Write the current floodable length curves, the layout judged on them, as an SVG plot.
+    pub fn write_floodable_svg(&mut self, path: &std::path::Path) -> Result<(), String> {
+        if self.floodable_current().is_none() {
+            return Err(
+                "the floodable length is out of date or not computed; recalculate it first".into(),
+            );
+        }
+        let (res, _) = self
+            .floodable_shown()
+            .ok_or("no floodable length computed")?;
+        let tr = self.tr();
+        let name = self
+            .surface
+            .as_ref()
+            .map(|s| s.settings.name.clone())
+            .unwrap_or_default();
+        let title = tr.fmt(
+            seacraft_core::i18n::Key::FloodableSvgTitle,
+            &[("name", &name)],
+        );
+        seacraft_core::io::write_atomic(path, seacraft_core::floodable::svg_tr(&res, &title, tr))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        self.log(
+            Level::Info,
+            tr.fmt(
+                seacraft_core::i18n::Key::LogFloodableSvgSaved,
+                &[("path", &path.display().to_string())],
+            ),
+        );
+        Ok(())
+    }
+
     pub fn write_wave_image(&mut self, path: &std::path::Path) -> Result<(), String> {
         use seacraft_core::wave_pattern::{wave_png, wave_svg_tr, wave_vti};
         #[derive(Clone, Copy)]
@@ -3986,6 +4024,7 @@ impl App {
             DialogKind::Templates => tr.s(Key::DialogBuilderTemplates),
             DialogKind::Panels => tr.s(Key::DialogBuilderPanels),
             DialogKind::WaveImage => tr.s(Key::DialogWaveImage),
+            DialogKind::FloodableSvg => tr.s(Key::DialogFloodableSvg),
         };
         let mut accept = false;
         let mut cancel = false;
@@ -4021,6 +4060,7 @@ impl App {
                     DialogKind::Report => ".html".to_owned(),
                     DialogKind::Templates | DialogKind::Panels => ".pdf".to_owned(),
                     DialogKind::WaveImage => ".png".to_owned(),
+                    DialogKind::FloodableSvg => ".svg".to_owned(),
                 };
                 egui::ScrollArea::vertical()
                     .max_height(220.0)
@@ -4081,6 +4121,7 @@ impl App {
             DialogKind::Templates => self.start_templates_export(&path),
             DialogKind::Panels => self.start_panels_export(&path),
             DialogKind::WaveImage => self.write_wave_image(&path),
+            DialogKind::FloodableSvg => self.write_floodable_svg(&path),
         };
         match result {
             Err(err) => {
@@ -11413,6 +11454,8 @@ impl App {
                 }
                 FloodableAction::Remove => edited |= self.apply_floodable_settings(None),
                 FloodableAction::Recalculate => self.request_floodable_recalculate(),
+                // Never a stale plot: the button is off then, and so is this.
+                FloodableAction::ExportSvg if current => self.open_dialog(DialogKind::FloodableSvg),
                 FloodableAction::ExportSvg => {}
                 FloodableAction::CopyCsv => {
                     if let Some((res, _)) = &shown {

@@ -236,6 +236,10 @@ pub const WINDAGE_EDGE: Color32 = Color32::from_rgba_unmultiplied_const(70, 190,
 pub const WINDAGE_EDGE_SELECTED: Color32 = Color32::from_rgb(120, 255, 160);
 pub const WINDAGE_TEXT: Color32 = Color32::from_rgba_unmultiplied_const(180, 230, 190, 200);
 pub const WINDAGE_TEXT_SELECTED: Color32 = Color32::from_rgb(220, 255, 230);
+/// Watertight bulkheads in the Floodable length view: a vertical line each, brighter when selected or
+/// dragged.
+pub const FLOOD_BULKHEAD: Color32 = Color32::from_rgb(0xb8, 0xc4, 0xd0);
+pub const FLOOD_BULKHEAD_ACTIVE: Color32 = Color32::from_rgb(0xff, 0xd0, 0x60);
 /// Dock highlights of the row selected in a viewport.
 pub const HIGHLIGHT_TANK: Color32 = TANK_EDGE;
 pub const HIGHLIGHT_COMPARTMENT: Color32 = FLOODED_EDGE;

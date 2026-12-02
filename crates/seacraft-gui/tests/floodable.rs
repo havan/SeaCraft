@@ -279,3 +279,237 @@ fn empty_curves_are_not_a_plot() {
     );
     assert!(!drawn(&out, "Permissible"), "no table: {:?}", texts(&out));
 }
+
+// ---- 4b: the layout's inputs, as undoable project edits -------------------
+
+/// A frame at time `t` seconds.
+fn frame_t(
+    ctx: &egui::Context,
+    app: &mut App,
+    events: Vec<egui::Event>,
+    t: f64,
+) -> egui::FullOutput {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(1600.0, 1000.0),
+        )),
+        time: Some(t),
+        events,
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+    out.textures_delta.clear();
+    out
+}
+
+fn press(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// A clock for one test: every call is a frame 1/60 s later.
+struct Clock(f64);
+
+impl Clock {
+    fn frame(
+        &mut self,
+        ctx: &egui::Context,
+        app: &mut App,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        self.0 += 1.0 / 60.0;
+        frame_t(ctx, app, events, self.0)
+    }
+
+    /// Click (press and release, no move) at `p`.
+    fn click(&mut self, ctx: &egui::Context, app: &mut App, p: egui::Pos2) -> egui::FullOutput {
+        self.frame(ctx, app, vec![egui::Event::PointerMoved(p)]);
+        self.frame(ctx, app, vec![press(p, true)]);
+        self.frame(ctx, app, vec![press(p, false)]);
+        self.frame(ctx, app, Vec::new())
+    }
+
+    /// Click the text `label`, then select all of the field and type `text` and Enter.
+    fn type_into(&mut self, ctx: &egui::Context, app: &mut App, label: &str, text: &str) {
+        let out = self.frame(ctx, app, Vec::new());
+        let field = text_at(&out, label).unwrap_or_else(|| panic!("{label}: {:?}", texts(&out)));
+        self.click(ctx, app, field.center());
+        self.frame(
+            ctx,
+            app,
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+            }],
+        );
+        self.frame(ctx, app, vec![egui::Event::Text(text.into())]);
+        self.frame(ctx, app, vec![key(egui::Key::Enter, true)]);
+        self.frame(ctx, app, vec![key(egui::Key::Enter, false)]);
+    }
+}
+
+/// Where the text `label` is drawn.
+fn text_at(out: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+    fn walk(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().find_map(|s| walk(s, label)),
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+            }
+            _ => None,
+        }
+    }
+    out.shapes.iter().find_map(|c| walk(&c.shape, label))
+}
+
+/// The view computed, its layout set without an undo step, on a clock.
+fn interactive(settings: Option<FloodableSettings>) -> (egui::Context, App, Clock) {
+    let (ctx, mut app, _) = shown();
+    app.project_mut_for_test().floodable = settings;
+    let mut clock = Clock(10.0);
+    clock.frame(&ctx, &mut app, Vec::new());
+    clock.frame(&ctx, &mut app, Vec::new());
+    (ctx, app, clock)
+}
+
+fn report_has_floodable(app: &App) -> bool {
+    let opts = seacraft_core::report::ReportOptions::from_surface(app.surface().unwrap());
+    seacraft_core::report::report_sections_with_project(&opts, app.project()).contains(&"floodable")
+}
+
+#[test]
+fn factor_and_bulkheads_never_start_a_job() {
+    let (ctx, mut app, _) = shown();
+    let rev = app.floodable_result_rev();
+    app.project_mut_for_test().floodable = layout(|s| {
+        s.options.factor = Some(0.5);
+        s.options.bulkheads = vec![5.0];
+    });
+    std::thread::sleep(Duration::from_millis(160));
+    for _ in 0..4 {
+        frame(&ctx, &mut app, Vec::new());
+    }
+    assert!(!app.floodable_busy());
+    assert_eq!(app.floodable_result_rev(), rev);
+    assert!(app.floodable_current().is_some(), "still current");
+    let (shown, stale) = app.floodable_shown().unwrap();
+    assert!(!stale);
+    assert_eq!(shown.curves[0].checks.len(), 2);
+    assert_eq!(shown.factor, Some(0.5));
+}
+
+#[test]
+fn an_input_edit_is_one_undo_step_and_writes_the_layout() {
+    let (ctx, mut app, mut clock) = interactive(None);
+    assert!(!report_has_floodable(&app));
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    let add = text_at(&out, "+ Add").unwrap_or_else(|| panic!("{:?}", texts(&out)));
+    clock.click(&ctx, &mut app, add.center());
+    let saved = app
+        .project()
+        .floodable
+        .clone()
+        .expect("the first edit saves the layout");
+    assert_eq!(saved.options.bulkheads.len(), 1);
+    assert!(report_has_floodable(&app));
+    app.undo();
+    assert_eq!(app.project().floodable, None);
+    assert!(!report_has_floodable(&app));
+}
+
+#[test]
+fn typing_a_factor_is_one_undo_step() {
+    let (ctx, mut app, mut clock) = interactive(layout(|s| s.options.factor = Some(0.8)));
+    clock.type_into(&ctx, &mut app, "0.80", "0.5");
+    let f = app.project().floodable.as_ref().unwrap().options.factor;
+    assert_eq!(f, Some(0.5));
+    app.undo();
+    let f = app.project().floodable.as_ref().unwrap().options.factor;
+    assert_eq!(f, Some(0.8), "one undo goes back to before the typing");
+}
+
+#[test]
+fn remove_clears_the_layout_and_undo_restores_it() {
+    let saved = layout(|s| s.options.bulkheads = vec![4.0]);
+    let (ctx, mut app, mut clock) = interactive(saved.clone());
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    let remove =
+        text_at(&out, "Remove from project").unwrap_or_else(|| panic!("{:?}", texts(&out)));
+    clock.click(&ctx, &mut app, remove.center());
+    assert_eq!(app.project().floodable, None);
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    assert!(
+        text_at(&out, "Remove from project").is_none(),
+        "no layout, no Remove"
+    );
+    app.undo();
+    assert_eq!(app.project().floodable, saved);
+}
+
+#[test]
+fn a_half_typed_permeability_list_is_not_written() {
+    let (ctx, mut app, mut clock) = interactive(layout(|_| {}));
+    clock.type_into(&ctx, &mut app, "0.60, 0.85, 0.95", "0.6, 1.5");
+    let perms = &app
+        .project()
+        .floodable
+        .as_ref()
+        .unwrap()
+        .options
+        .permeabilities;
+    assert_eq!(perms, &vec![0.60, 0.85, 0.95]);
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    assert!(drawn(&out, "1.5"), "{:?}", texts(&out));
+    assert!(drawn(&out, "outside (0, 1]"), "{:?}", texts(&out));
+    clock.type_into(&ctx, &mut app, "0.6, 1.5", "0.6, 0.9");
+    let perms = &app
+        .project()
+        .floodable
+        .as_ref()
+        .unwrap()
+        .options
+        .permeabilities;
+    assert_eq!(perms, &vec![0.6, 0.9]);
+}
+
+#[test]
+fn export_is_disabled_while_stale() {
+    let (ctx, mut app, mut clock) = interactive(None);
+    let p = app.surface().unwrap().points[10].p;
+    let mut state = app.floodable_state().clone();
+    state.auto_recalculate = false;
+    app.set_floodable_state(state);
+    app.move_point(10, p + Vec3::new(0.0, 0.0, 0.05)).unwrap();
+    let out = clock.frame(&ctx, &mut app, Vec::new());
+    let export = text_at(&out, "Export SVG…").unwrap_or_else(|| panic!("{:?}", texts(&out)));
+    let out = clock.click(&ctx, &mut app, export.center());
+    assert!(
+        !drawn(&out, "Save the floodable length plot"),
+        "no dialog for a stale plot"
+    );
+    clock.frame(&ctx, &mut app, f5());
+    let mut out = clock.frame(&ctx, &mut app, Vec::new());
+    for _ in 0..1500 {
+        if app.floodable_current().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        out = clock.frame(&ctx, &mut app, Vec::new());
+    }
+    assert!(app.floodable_current().is_some());
+    let export = text_at(&out, "Export SVG…").unwrap();
+    let out = clock.click(&ctx, &mut app, export.center());
+    assert!(
+        drawn(&out, "Save the floodable length plot"),
+        "{:?}",
+        texts(&out)
+    );
+}
