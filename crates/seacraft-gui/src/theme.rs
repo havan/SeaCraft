@@ -745,7 +745,7 @@ mod tests {
     }
 
     /// Every GUI source except this one. A new module must be added here.
-    const SOURCES: [(&str, &str); 33] = [
+    const SOURCES: [(&str, &str); 34] = [
         ("analysis_views.rs", include_str!("analysis_views.rs")),
         ("app.rs", include_str!("app.rs")),
         ("builder_materials.rs", include_str!("builder_materials.rs")),
@@ -755,6 +755,7 @@ mod tests {
         ("commands.rs", include_str!("commands.rs")),
         ("connected_presets.rs", include_str!("connected_presets.rs")),
         ("control.rs", include_str!("control.rs")),
+        ("floodable_view.rs", include_str!("floodable_view.rs")),
         ("gpu_hull/mod.rs", include_str!("gpu_hull/mod.rs")),
         ("gpu_hull/geometry.rs", include_str!("gpu_hull/geometry.rs")),
         ("gpu_hull/pipeline.rs", include_str!("gpu_hull/pipeline.rs")),

@@ -1271,6 +1271,16 @@ pub struct App {
     /// One-shot manual recalculation key pair `(heel_hull_key, heel_key)` queued when the
     /// user presses Recalculate (or F5) while Auto-recalculate is disabled.
     heel_recalc_for: Option<(u64, u64)>,
+    /// The Floodable length view's state (Auto-recalculate, selection, a drag, the typed
+    /// permeabilities): kept for the session, not saved.
+    floodable_view: crate::floodable_view::FloodableViewState,
+    /// The last floodable length curves computed, current or not (drawn dimmed when not).
+    floodable_result: Option<crate::floodable_view::FloodableOut>,
+    floodable_track: Track<crate::floodable_view::FloodableOut>,
+    /// Bumped by every result installed.
+    floodable_result_rev: u64,
+    /// One-shot manual recalculation of this key (Recalculate or F5), kept while an older job runs.
+    floodable_recalc_for: Option<u64>,
     /// The Analysis menu's views (hydrostatic table, Bonjean, offsets, trim
     /// scan, plate development): inputs, results and jobs.
     analysis: crate::analysis_views::AnalysisViews,
@@ -1635,6 +1645,11 @@ impl App {
             heel_start_seen: None,
             heel_moved: None,
             heel_recalc_for: None,
+            floodable_view: Default::default(),
+            floodable_result: None,
+            floodable_track: Track::default(),
+            floodable_result_rev: 0,
+            floodable_recalc_for: None,
             analysis: Default::default(),
             hydro_rev: 0,
             project_rev: 0,
@@ -1950,6 +1965,12 @@ impl App {
         self.heel_drawn = None;
         self.heel_settle_pending = false;
         self.heel_recalc_for = None;
+        // The curves and bulkheads were the old hull's; Auto-recalculate stays the user's choice.
+        self.floodable_result = None;
+        self.floodable_track.reset();
+        self.floodable_recalc_for = None;
+        self.floodable_view.drag = None;
+        self.floodable_view.selected = None;
         self.analysis.clear_results();
         self.panels_result = None;
         self.panels_track.reset();
@@ -4251,6 +4272,7 @@ impl App {
             || self.project.windage != project.windage;
         self.project = project;
         (self.hydro.kg, self.hydro.kg_estimate) = kg;
+        self.floodable_layout_replaced();
         if self.project.loading_conditions.is_empty() {
             self.loading_selected = 0;
         } else {
@@ -5681,6 +5703,161 @@ impl App {
         self.heel_sweep_track.busy() || self.heel_exact_track.busy() || self.heel_hull_track.busy()
     }
 
+    // ---- the Floodable length view ----------------------------------------------------------
+
+    /// The layout in force: the project's, or the defaults when it has none.
+    fn floodable_settings(&self) -> seacraft_core::floodable::FloodableSettings {
+        self.project.floodable.clone().unwrap_or_default()
+    }
+
+    /// What the curves depend on: the geometry and its refinement, the water and appendages, the design
+    /// draft when the loading is the design draft, the loading condition as it resolves now, and the
+    /// options that shape the curves. Not the factor or the bulkheads (re-judged without a job), nor KG,
+    /// trim and heel (they do not enter the curves).
+    fn floodable_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let s = self.floodable_settings();
+        let o = &self.hydro.options;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        s.condition.hash(&mut h);
+        if let Some(name) = &s.condition {
+            serde_json::to_string(&self.project.floodable_case(Some(name)))
+                .unwrap_or_default()
+                .hash(&mut h);
+        }
+        serde_json::to_string(&seacraft_core::floodable::curves_options(&s.options))
+            .unwrap_or_default()
+            .hash(&mut h);
+        let draft = if s.condition.is_none() {
+            o.draft.to_bits()
+        } else {
+            0
+        };
+        revision_key(&[
+            self.revision,
+            self.level as u64,
+            self.mode as u64,
+            o.water_density.to_bits(),
+            o.appendage_coefficient.to_bits(),
+            draft,
+            h.finish(),
+        ])
+    }
+
+    /// Whether the Floodable length view is open (it computes only then).
+    pub fn floodable_needed(&self) -> bool {
+        self.analysis.open == Some(crate::analysis_views::AnalysisView::Floodable)
+    }
+
+    fn start_floodable(&mut self) {
+        let key = self.floodable_key();
+        let Some(surface) = self.surface.clone() else {
+            return;
+        };
+        let s = self.floodable_settings();
+        let case = match self.project.floodable_case(s.condition.as_deref()) {
+            Ok(case) => case,
+            Err(e) => {
+                self.floodable_track.fail(key, e);
+                return;
+            }
+        };
+        let level = self.level;
+        let mut hopts = self.hydro.options.clone();
+        hopts.subdivision = seacraft_core::subdiv::SubdivisionOptions {
+            level,
+            mode: self.mode,
+        };
+        let opts = seacraft_core::floodable::curves_options(&s.options);
+        self.floodable_track.start(key, move || {
+            seacraft_core::floodable::evaluate(&surface, &hopts, &case, &opts)
+                .map(|result| crate::floodable_view::FloodableOut { result, level })
+        });
+    }
+
+    /// Compute the curves for the current inputs now (Recalculate, F5), Auto-recalculate or not; with an
+    /// older job in flight, as soon as it ends.
+    fn request_floodable_recalculate(&mut self) {
+        let key = self.floodable_key();
+        self.floodable_track.retry(key);
+        self.floodable_recalc_for = Some(key);
+        if self.drag.is_none() && self.surface.is_some() && self.floodable_track.ready(key) {
+            self.start_floodable();
+        }
+    }
+
+    /// The project's layout was replaced from outside the view (undo, `project.set`, a new project):
+    /// a drag on the old list ends, the selection stays inside the list, and the typed permeabilities
+    /// are written again from the layout.
+    fn floodable_layout_replaced(&mut self) {
+        self.floodable_view.drag = None;
+        let n = self
+            .project
+            .floodable
+            .as_ref()
+            .map_or(0, |f| f.options.bulkheads.len());
+        if self.floodable_view.selected.is_some_and(|i| i >= n) {
+            self.floodable_view.selected = None;
+        }
+        self.floodable_view.permeabilities_seen.clear();
+    }
+
+    /// Open the Floodable length view in the drawer, or close it if it is the view shown.
+    pub fn set_floodable_view_open(&mut self, open: bool) {
+        use crate::analysis_views::AnalysisView;
+        if open {
+            self.open_analysis_view(AnalysisView::Floodable);
+        } else if self.analysis.open == Some(AnalysisView::Floodable) {
+            self.close_analysis_view();
+        }
+    }
+
+    /// The Floodable length view's state.
+    pub fn floodable_state(&self) -> &crate::floodable_view::FloodableViewState {
+        &self.floodable_view
+    }
+
+    /// Replace the Floodable length view's state (tests and the control channel).
+    pub fn set_floodable_state(&mut self, state: crate::floodable_view::FloodableViewState) {
+        self.floodable_view = state;
+    }
+
+    /// The curves, `Some` only while the view is open and they were computed for the current inputs.
+    pub fn floodable_current(&self) -> Option<&crate::floodable_view::FloodableOut> {
+        if !self.floodable_needed() || !self.floodable_track.is_current(self.floodable_key()) {
+            return None;
+        }
+        self.floodable_result.as_ref()
+    }
+
+    /// What the view draws: the last curves computed, current or not (`true` when not), with the layout's
+    /// factor and bulkheads judged on them now. Bulkheads that cannot be judged (out of order) leave the
+    /// curves without checks.
+    pub fn floodable_shown(&self) -> Option<(seacraft_core::floodable::FloodableResult, bool)> {
+        let out = self.floodable_result.as_ref()?;
+        let s = self.floodable_settings();
+        let bulkheads = match &self.floodable_view.drag {
+            Some(d) => d.preview.clone(),
+            None => s.options.bulkheads.clone(),
+        };
+        let mut res = out.result.clone();
+        if seacraft_core::floodable::recheck(&mut res, s.options.factor, &bulkheads).is_err() {
+            let _ = seacraft_core::floodable::recheck(&mut res, None, &[]);
+        }
+        let stale = !self.floodable_track.is_current(self.floodable_key());
+        Some((res, stale))
+    }
+
+    /// Results installed so far (tests: a discarded job installs nothing).
+    pub fn floodable_result_rev(&self) -> u64 {
+        self.floodable_result_rev
+    }
+
+    /// A floodable length job is running.
+    pub fn floodable_busy(&self) -> bool {
+        self.floodable_track.busy()
+    }
+
     /// The section the Heel view's body plan draws strongly (tests).
     pub fn heel_section_drawn(&self) -> Option<&[Vec<Vec3>]> {
         self.heel_section.as_ref().map(|(_, s)| s.as_slice())
@@ -6404,6 +6581,26 @@ impl App {
                     self.heel_recalc_for = None;
                 }
             }
+            // The Floodable length view: one job at a time on the hydrostatics' quiet, as the Heel
+            // view; with Auto-recalculate off only for an explicit Recalculate (`floodable_recalc_for`).
+            if self.floodable_needed() {
+                let key = self.floodable_key();
+                if self.floodable_recalc_for.is_some_and(|k| k != key) {
+                    self.floodable_recalc_for = None;
+                }
+                let manual = self.floodable_recalc_for == Some(key);
+                if (self.floodable_view.auto_recalculate || manual) && self.floodable_track.due(key)
+                {
+                    if (manual || hydro_quiet) && self.floodable_track.ready(key) {
+                        self.start_floodable();
+                    } else {
+                        waiting = true;
+                    }
+                }
+                if manual && !self.floodable_track.due(key) {
+                    self.floodable_recalc_for = None;
+                }
+            }
             if loading_due || resistance_due {
                 if !quiet {
                     waiting = true;
@@ -6428,6 +6625,7 @@ impl App {
             || self.heel_sweep_track.busy()
             || self.heel_exact_track.busy()
             || self.heel_hull_track.busy()
+            || self.floodable_track.busy()
             || self.raos_track.busy()
             || self.analysis.busy();
         if busy || waiting {
@@ -6479,6 +6677,14 @@ impl App {
                 self.wave_result_rev += 1;
             }
             Some(Err(e)) => self.log_job_failure(seacraft_core::i18n::Key::JobWavePattern, &e),
+            None => {}
+        }
+        match self.floodable_track.poll(self.floodable_key()) {
+            Some(Ok(out)) => {
+                self.floodable_result = Some(out);
+                self.floodable_result_rev += 1;
+            }
+            Some(Err(e)) => self.log_job_failure(seacraft_core::i18n::Key::JobFloodable, &e),
             None => {}
         }
         match self.heel_sweep_track.poll(self.heel_key()) {
@@ -6661,6 +6867,9 @@ impl App {
         }
         if self.heel_needed() {
             self.request_heel_recalculate();
+        }
+        if self.floodable_needed() {
+            self.request_floodable_recalculate();
         }
         // The drawer's view and the dock's tab are each on screen on their
         // own: the drawer stays when the dock is hidden, and does not cover
@@ -6885,6 +7094,7 @@ impl App {
         // leaves the dock's KG as it is.
         let carries_kg = project.kg.is_some();
         self.project = project;
+        self.floodable_layout_replaced();
         if carries_kg {
             self.adopt_project_kg();
             self.hydro_inputs_changed();
@@ -11025,6 +11235,10 @@ impl App {
             self.heel_view_drawer(ui);
             return;
         }
+        if view == crate::analysis_views::AnalysisView::Floodable {
+            self.floodable_view_drawer(ui);
+            return;
+        }
         let (stale, busy, failure, layers, design_draft) = self.analysis_view_panel_inputs(view);
         let tr = self.tr();
         let window = ui.ctx().content_rect().height();
@@ -11124,6 +11338,118 @@ impl App {
             self.set_wave_settings(settings);
         }
         self.set_shared_speed(speed_kn);
+    }
+
+    /// The Floodable length view in the drawer: the panel returns what the user asked for, applied here.
+    fn floodable_view_drawer(&mut self, ui: &mut egui::Ui) {
+        use crate::floodable_view::{FloodableAction, FloodablePanel};
+        let window = ui.ctx().content_rect().height();
+        let settings = self.floodable_settings();
+        let shown = self.floodable_shown();
+        let busy = self.floodable_busy();
+        let current = self.floodable_current().is_some();
+        let failure = self
+            .floodable_track
+            .failure(self.floodable_key())
+            .map(str::to_owned);
+        let conditions: Vec<String> = self
+            .project
+            .loading_conditions
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        let hull_ends = shown
+            .as_ref()
+            .map(|(r, _)| (r.hull_x_aft, r.hull_x_fwd))
+            .or_else(|| {
+                self.surface.as_ref().map(|s| {
+                    let (min, max) = s.extents();
+                    (min.x, max.x)
+                })
+            });
+        let pre_drag = ui.ctx().dragged_id();
+        let pre_focus = ui
+            .ctx()
+            .text_edit_focused()
+            .then(|| ui.ctx().memory(|m| m.focused()))
+            .flatten();
+        let before = (
+            self.project.clone(),
+            (self.hydro.kg, self.hydro.kg_estimate),
+        );
+        let mut state = std::mem::take(&mut self.floodable_view);
+        let tr = self.tr();
+        let mut actions = Vec::new();
+        egui::Panel::bottom("analysis_drawer")
+            .resizable(true)
+            .default_size((window * 0.42).round())
+            .size_range(160.0..=(window * 0.8).round())
+            .show(ui, |ui| {
+                ui.set_min_height(ui.available_height());
+                actions = crate::floodable_view::show(
+                    ui,
+                    &mut state,
+                    FloodablePanel {
+                        settings: &settings,
+                        saved: self.project.floodable.is_some(),
+                        shown: shown.as_ref().map(|(r, _)| r),
+                        stale: shown.as_ref().is_some_and(|(_, stale)| *stale),
+                        busy,
+                        current,
+                        failure: failure.as_deref(),
+                        conditions: &conditions,
+                        hull_ends,
+                    },
+                    tr,
+                );
+            });
+        self.floodable_view = state;
+        let mut edited = false;
+        for action in actions {
+            match action {
+                FloodableAction::None => {}
+                FloodableAction::SetSettings(s) => {
+                    edited |= self.apply_floodable_settings(Some(s));
+                }
+                FloodableAction::Remove => edited |= self.apply_floodable_settings(None),
+                FloodableAction::Recalculate => self.request_floodable_recalculate(),
+                FloodableAction::ExportSvg => {}
+                FloodableAction::CopyCsv => {
+                    if let Some((res, _)) = &shown {
+                        let csv = crate::floodable_view::to_csv(res, tr);
+                        ui.ctx().copy_text(csv);
+                    }
+                }
+                FloodableAction::Open(other) => self.open_analysis_view(other),
+                FloodableAction::Close => self.close_analysis_view(),
+            }
+        }
+        if edited {
+            // One undo step for a whole drag or typed number, as the dock's edits.
+            self.record_project_edit(ui.ctx(), before, pre_drag, pre_focus);
+        }
+    }
+
+    /// Make `settings` the project's floodable layout (`None` removes it); the caller records the undo
+    /// step. Settings that do not validate are refused, so the project file stays loadable. Not
+    /// `project_changed`: no loading, damage or Heel result reads the layout, and the curves key on it
+    /// themselves (`floodable_key`); they still wait for the edits to pause.
+    pub(crate) fn apply_floodable_settings(
+        &mut self,
+        settings: Option<seacraft_core::floodable::FloodableSettings>,
+    ) -> bool {
+        if let Some(s) = &settings {
+            if let Err(e) = seacraft_core::floodable::validate_layout(&s.options) {
+                self.log(Level::Error, e);
+                return false;
+            }
+        }
+        if self.project.floodable == settings {
+            return false;
+        }
+        self.project.floodable = settings;
+        self.last_change = Some(std::time::Instant::now());
+        true
     }
 
     /// The Heel view in the drawer under the viewports.
@@ -11249,6 +11575,10 @@ impl App {
             self.heel.grab = None;
             self.heel_recalc_for = None;
         }
+        if view != crate::analysis_views::AnalysisView::Floodable {
+            self.floodable_view.drag = None;
+            self.floodable_recalc_for = None;
+        }
         self.analysis.open = Some(view);
         if !view.uses_slot() {
             // The wave pattern computes on its own jobs while the view is open.
@@ -11266,6 +11596,8 @@ impl App {
         self.analysis.open = None;
         self.heel.grab = None;
         self.heel_recalc_for = None;
+        self.floodable_view.drag = None;
+        self.floodable_recalc_for = None;
     }
 
     /// The view shown in the Analysis dock, if any.
