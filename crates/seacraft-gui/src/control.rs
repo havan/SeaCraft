@@ -45,7 +45,7 @@ const WORKER_TIMEOUT: Duration = Duration::from_secs(300);
 fn reply_timeout(method: &str) -> Duration {
     match method {
         "build.templates" | "build.panels" | "build.materials" | "stability.heel"
-        | "heel_equilibrium" => WORKER_TIMEOUT,
+        | "heel_equilibrium" | "damage.floodable" => WORKER_TIMEOUT,
         _ => REPLY_TIMEOUT,
     }
 }
@@ -746,6 +746,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context, req: &ControlRequest) -> Optio
             "build.templates" => build_templates(app, p, &req.reply),
             "build.panels" => build_panels(app, p, &req.reply),
             "build.materials" => build_materials(app, p, &req.reply),
+            "damage.floodable" => damage_floodable(app, p, &req.reply),
             "stability.heel" | "heel_equilibrium" => stability_heel(app, p, &req.reply),
             _ => handle_inner(app, ctx, req, p).map(Some),
         }))
@@ -1019,6 +1020,123 @@ fn build_materials(
                 o.insert("backend".into(), json!("app"));
             }
             mark_schedule_change(&mut v, seen, &schedule_watch);
+            Ok(v)
+        },
+    );
+    Ok(None)
+}
+
+/// `damage.floodable`: the floodable length curves and the compartments judged on them, from the project's
+/// saved layout (`use_layout`, default true) with each given field replacing its saved one. Loading:
+/// `displacement_t` (+ `lcg`), else `condition`, else the layout's condition, else the design draft.
+/// Checked here, computed by a worker ([`reply_later`]); the overrides are never written to the project.
+fn damage_floodable(
+    app: &mut App,
+    p: &Value,
+    reply: &Sender<Value>,
+) -> Result<Option<Value>, String> {
+    use seacraft_core::floodable;
+    let err = |e: String| format!("damage.floodable: {e}");
+    let use_layout = boolean(p, "use_layout")?.unwrap_or(true);
+    let condition = text(p, "condition")?.map(str::to_owned);
+    let displacement = number_in(p, "displacement_t", 1e-6..=1e9)?;
+    let lcg = number(p, "lcg")?;
+    if displacement.is_some() && condition.is_some() {
+        return Err(err(
+            "give either `displacement_t` or `condition`, not both".into()
+        ));
+    }
+    if lcg.is_some() && displacement.is_none() {
+        return Err(err("`lcg` goes with `displacement_t`".into()));
+    }
+    let permeabilities = numbers(p, "permeabilities")?;
+    let margin = number(p, "margin_m")?;
+    let factor = number(p, "factor")?;
+    let bulkheads = numbers(p, "bulkheads")?;
+    let level = level_arg(p)?.unwrap_or_else(|| app.subdivision_level());
+    let locale = opt_locale(p)?.unwrap_or(seacraft_core::i18n::Locale::En);
+    let svg_path = match text(p, "svg_path")?.filter(|s| !s.trim().is_empty()) {
+        Some(path) => Some(app.check_control_write_path(std::path::Path::new(path.trim()))?),
+        None => None,
+    };
+
+    let saved = if use_layout {
+        app.project().floodable.clone()
+    } else {
+        None
+    };
+    let from_layout = saved.is_some();
+    let mut settings = saved.unwrap_or_default();
+    if let Some(v) = permeabilities {
+        settings.options.permeabilities = v;
+    }
+    if let Some(v) = margin {
+        settings.options.margin_m = v;
+    }
+    if factor.is_some() {
+        settings.options.factor = factor;
+    }
+    let strict = bulkheads.is_some() || !from_layout;
+    if let Some(v) = bulkheads {
+        settings.options.bulkheads = v;
+    }
+    floodable::validate_layout(&settings.options).map_err(err)?;
+    // The loading is resolved after the overrides, so one given here stands in for a saved condition that
+    // is gone.
+    let case = if let Some(d) = displacement {
+        seacraft_core::damage::DamageCase {
+            displacement_t: Some(d),
+            // `kg` does not enter the floodable length; set, it selects the explicit loading.
+            kg: Some(0.0),
+            lcg,
+            ..Default::default()
+        }
+    } else {
+        app.project()
+            .floodable_case(condition.as_deref().or(settings.condition.as_deref()))
+            .map_err(err)?
+    };
+    let surface = app
+        .surface()
+        .ok_or_else(|| err("no model is loaded".into()))?
+        .clone();
+    let hopts = app.floodable_hydro_options(level);
+    reply_later(
+        reply.clone(),
+        app.revision(),
+        app.revision_watch(),
+        move || {
+            // Saved bulkheads are judged leniently (one outside the hull is named, not refused); bulkheads
+            // given here must lie inside the hull.
+            let res = if strict {
+                floodable::evaluate(&surface, &hopts, &case, &settings.options)
+            } else {
+                floodable::evaluate_layout(&surface, &hopts, &case, &settings.options)
+            }
+            .map_err(err)?;
+            let written = match &svg_path {
+                Some(path) => {
+                    let tr = seacraft_core::i18n::Tr::new(locale);
+                    let title = tr.fmt(
+                        seacraft_core::i18n::Key::FloodableSvgTitle,
+                        &[("name", &surface.settings.name)],
+                    );
+                    seacraft_core::io::write_atomic(path, floodable::svg_tr(&res, &title, tr))
+                        .map_err(|e| err(format!("cannot write {}: {e}", path.display())))?;
+                    json!(path.to_string_lossy())
+                }
+                None => Value::Null,
+            };
+            let mut v = serde_json::to_value(&res).map_err(|e| e.to_string())?;
+            if let Some(o) = v.as_object_mut() {
+                o.insert("level".into(), json!(level));
+                o.insert(
+                    "layout".into(),
+                    json!(if from_layout { "project" } else { "none" }),
+                );
+                o.insert("backend".into(), json!("app"));
+                o.insert("written".into(), written);
+            }
             Ok(v)
         },
     );
@@ -1377,6 +1495,7 @@ fn handle_inner(
             let mut panels: Option<bool> = None;
             let mut waves: Option<bool> = None;
             let mut heel: Option<bool> = None;
+            let mut floodable: Option<bool> = None;
             let mut connected_on: Option<bool> = None;
             let mut connected_preset: Option<String> = None;
             let mut connected_reach: Option<Option<f64>> = None;
@@ -1479,6 +1598,10 @@ fn handle_inner(
                         waves = Some(value.as_bool().ok_or("`waves` must be true or false")?)
                     }
                     "heel" => heel = Some(value.as_bool().ok_or("`heel` must be true or false")?),
+                    "floodable" => {
+                        floodable =
+                            Some(value.as_bool().ok_or("`floodable` must be true or false")?)
+                    }
                     "analysis" => {
                         let name = value.as_str().ok_or("`analysis` must be a string")?;
                         analysis = Some(analysis_from(name).ok_or_else(|| {
@@ -1603,6 +1726,9 @@ fn handle_inner(
             }
             if let Some(show) = heel {
                 app.set_heel_view_open(show);
+            }
+            if let Some(show) = floodable {
+                app.set_floodable_view_open(show);
             }
             if let Some(show) = templates {
                 app.set_show_templates(show);
@@ -5766,6 +5892,7 @@ mod tests {
             "project.set",
             "loading.compute",
             "damage.compute",
+            "damage.floodable",
             "performance.compute",
             "seakeeping.irregular",
             "point.move",
@@ -7446,5 +7573,295 @@ mod tests {
             assert_eq!(svg.contains("Body plan"), !turkish, "{name}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- damage.floodable ----------------------------------------------
+
+    /// The demo hull's floodable-length tests: a saved layout of one permeability and two bulkheads.
+    fn floodable_demo(
+        edit: impl FnOnce(&mut seacraft_core::floodable::FloodableSettings),
+    ) -> (App, egui::Context) {
+        let (mut app, ctx) = demo();
+        app.set_subdivision_level(1);
+        let mut s = seacraft_core::floodable::FloodableSettings::default();
+        s.options.permeabilities = vec![0.85];
+        s.options.bulkheads = vec![4.0, 8.0];
+        s.options.factor = Some(0.5);
+        edit(&mut s);
+        app.project_mut_for_test().floodable = Some(s);
+        (app, ctx)
+    }
+
+    fn floodable_condition(name: &str) -> seacraft_core::loading::LoadingCondition {
+        seacraft_core::loading::LoadingCondition {
+            name: name.into(),
+            lightship: seacraft_core::loading::WeightItem {
+                name: "Lightship".into(),
+                mass_t: 10.0,
+                x: 4.2,
+                y: 0.0,
+                z: 1.0,
+            },
+            items: Vec::new(),
+            tanks: Vec::new(),
+            windage_extra: Vec::new(),
+            bilge: Default::default(),
+            downflooding_deg: None,
+        }
+    }
+
+    #[test]
+    fn floodable_reply_timeout_is_the_workers() {
+        assert_eq!(reply_timeout("damage.floodable"), WORKER_TIMEOUT);
+    }
+
+    #[test]
+    fn floodable_uses_the_layout() {
+        let (mut app, ctx) = floodable_demo(|_| {});
+        let (tx, rx) = mpsc::channel();
+        let req = ControlRequest::new("damage.floodable", json!({}), tx);
+        assert!(
+            handle(&mut app, &ctx, &req).is_none(),
+            "answered by a worker"
+        );
+        let r = rx.recv_timeout(Duration::from_secs(60)).expect("a reply");
+        assert_eq!(r["ok"], true, "{r}");
+        let res = &r["result"];
+        assert_eq!(res["layout"], "project", "{res}");
+        assert_eq!(res["backend"], "app");
+        assert_eq!(res["written"], Value::Null);
+        assert_eq!(res["factor"], 0.5);
+        assert_eq!(res["curves"].as_array().unwrap().len(), 1);
+        assert_eq!(res["curves"][0]["checks"].as_array().unwrap().len(), 3);
+        assert!(res["revision"].is_u64(), "{res}");
+        assert_eq!(res["model_changed"], false);
+    }
+
+    #[test]
+    fn floodable_overrides_are_not_written() {
+        let (mut app, ctx) = floodable_demo(|_| {});
+        let before = app.project().clone();
+        let r = call(
+            &mut app,
+            &ctx,
+            "damage.floodable",
+            json!({ "permeabilities": [0.6, 0.95], "margin_m": 0.1, "factor": 0.8, "bulkheads": [6.0] }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["result"]["curves"].as_array().unwrap().len(), 2);
+        assert_eq!(r["result"]["factor"], 0.8);
+        assert_eq!(
+            r["result"]["curves"][0]["checks"].as_array().unwrap().len(),
+            2
+        );
+        assert_eq!(app.project(), &before, "the project is not changed");
+    }
+
+    #[test]
+    fn floodable_use_layout_false_ignores_it() {
+        let (mut app, ctx) = floodable_demo(|_| {});
+        let r = call(
+            &mut app,
+            &ctx,
+            "damage.floodable",
+            json!({ "use_layout": false }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["result"]["layout"], "none");
+        assert_eq!(
+            r["result"]["curves"].as_array().unwrap().len(),
+            3,
+            "the default permeabilities"
+        );
+        assert_eq!(
+            r["result"]["curves"][0]["checks"].as_array().unwrap().len(),
+            0
+        );
+        let bad = call(
+            &mut app,
+            &ctx,
+            "damage.floodable",
+            json!({ "use_layout": "no" }),
+        );
+        assert_eq!(bad["ok"], false, "{bad}");
+        let bad = call(
+            &mut app,
+            &ctx,
+            "damage.floodable",
+            json!({ "condition": 3 }),
+        );
+        assert_eq!(bad["ok"], false, "{bad}");
+    }
+
+    #[test]
+    fn floodable_both_condition_and_displacement_is_refused() {
+        let (mut app, ctx) = floodable_demo(|_| {});
+        let r = call(
+            &mut app,
+            &ctx,
+            "damage.floodable",
+            json!({ "condition": "x", "displacement_t": 10.0 }),
+        );
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["error"].as_str().unwrap().contains("not both"), "{r}");
+    }
+
+    #[test]
+    fn floodable_a_missing_saved_condition_is_named() {
+        let (mut app, ctx) = floodable_demo(|s| s.condition = Some("Gone".into()));
+        let r = call(&mut app, &ctx, "damage.floodable", json!({}));
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["error"].as_str().unwrap().contains("`Gone`"), "{r}");
+    }
+
+    #[test]
+    fn floodable_displacement_overrides_a_missing_saved_condition() {
+        let (mut app, ctx) = floodable_demo(|s| s.condition = Some("Gone".into()));
+        let r = call(
+            &mut app,
+            &ctx,
+            "damage.floodable",
+            json!({ "displacement_t": 8.0, "lcg": 5.5 }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(
+            (r["result"]["displacement_t"].as_f64().unwrap() - 8.0).abs() < 1e-9,
+            "{r}"
+        );
+        // An explicit condition that exists overrides it too.
+        app.project_mut_for_test()
+            .loading_conditions
+            .push(floodable_condition("Light"));
+        let r = call(
+            &mut app,
+            &ctx,
+            "damage.floodable",
+            json!({ "condition": "Light" }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+    }
+
+    #[test]
+    fn floodable_omitted_factor_keeps_the_saved_one() {
+        let (mut app, ctx) = floodable_demo(|_| {});
+        let r = call(
+            &mut app,
+            &ctx,
+            "damage.floodable",
+            json!({ "factor": null, "margin_m": 0.05 }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["result"]["factor"], 0.5);
+        let bad = call(&mut app, &ctx, "damage.floodable", json!({ "factor": 1.5 }));
+        assert_eq!(bad["ok"], false, "{bad}");
+    }
+
+    #[test]
+    fn floodable_explicit_empty_bulkheads_clear_the_check() {
+        let (mut app, ctx) = floodable_demo(|_| {});
+        let r = call(
+            &mut app,
+            &ctx,
+            "damage.floodable",
+            json!({ "bulkheads": [] }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(
+            r["result"]["curves"][0]["checks"].as_array().unwrap().len(),
+            0
+        );
+        let bad = call(
+            &mut app,
+            &ctx,
+            "damage.floodable",
+            json!({ "bulkheads": [8.0, 4.0] }),
+        );
+        assert_eq!(bad["ok"], false, "{bad}");
+    }
+
+    #[test]
+    fn floodable_saved_bulkhead_outside_is_not_judged_explicit_is_refused() {
+        let (mut app, ctx) = floodable_demo(|s| s.options.bulkheads = vec![4.0, 400.0]);
+        let r = call(&mut app, &ctx, "damage.floodable", json!({}));
+        assert_eq!(r["ok"], true, "{r}");
+        let checks = r["result"]["curves"][0]["checks"].as_array().unwrap();
+        assert_eq!(checks.last().unwrap()["passed"], Value::Null, "{r}");
+        let bad = call(
+            &mut app,
+            &ctx,
+            "damage.floodable",
+            json!({ "bulkheads": [4.0, 400.0] }),
+        );
+        assert_eq!(bad["ok"], false, "{bad}");
+    }
+
+    #[test]
+    fn floodable_svg_path_outside_write_roots_is_refused() {
+        let (mut app, ctx) = floodable_demo(|_| {});
+        let dir =
+            std::env::temp_dir().join(format!("seacraft-control-fl-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        app.set_control_roots(seacraft_core::control_auth::ControlRoots::new(
+            vec![],
+            vec![dir.clone()],
+        ));
+        let outside =
+            std::env::temp_dir().join(format!("seacraft-fl-outside-{}.svg", std::process::id()));
+        let (tx, _rx) = mpsc::channel();
+        let req = ControlRequest::new(
+            "damage.floodable",
+            json!({ "svg_path": outside.to_string_lossy() }),
+            tx,
+        );
+        let r = handle(&mut app, &ctx, &req).expect("refused on the window thread");
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(!outside.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn floodable_svg_path_written_in_english_by_default() {
+        let (mut app, ctx) = floodable_demo(|_| {});
+        app.set_locale(seacraft_core::i18n::Locale::Tr);
+        let dir =
+            std::env::temp_dir().join(format!("seacraft-control-fl-svg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        app.set_control_roots(seacraft_core::control_auth::ControlRoots::new(
+            vec![],
+            vec![dir.clone()],
+        ));
+        for (name, locale, turkish) in [("en.svg", None, false), ("tr.svg", Some("tr"), true)] {
+            let path = dir.join(name);
+            let mut params = json!({ "svg_path": path.to_string_lossy() });
+            if let Some(l) = locale {
+                params["locale"] = json!(l);
+            }
+            let r = call(&mut app, &ctx, "damage.floodable", params);
+            assert_eq!(r["ok"], true, "{r}");
+            assert!(
+                r["result"]["written"].as_str().unwrap().ends_with(name),
+                "{r}"
+            );
+            let svg = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(svg.contains("Margin line"), !turkish, "{name}");
+            assert_eq!(svg.contains("Sınır hattı"), turkish, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn floodable_ui_set_opens_and_closes_the_view() {
+        use crate::analysis_views::AnalysisView;
+        let (mut app, ctx) = demo();
+        let r = call(&mut app, &ctx, "ui.set", json!({ "floodable": true }));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(app.analysis_view(), Some(AnalysisView::Floodable));
+        let r = call(&mut app, &ctx, "ui.set", json!({ "floodable": false }));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(app.analysis_view(), None);
+        let bad = call(&mut app, &ctx, "ui.set", json!({ "floodable": 1 }));
+        assert_eq!(bad["ok"], false, "{bad}");
     }
 }

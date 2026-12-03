@@ -45,7 +45,20 @@ Versions follow [semantic versioning](https://semver.org/), with `0.x` meaning t
   curve per permeability. With a factor of subdivision and bulkhead positions, each compartment is judged against
   the permissible length at its centre, as a table, JSON, CSV or an SVG plot with the terminals and the bulkhead
   triangles, in English or Turkish. The curves are checked against a box barge's closed form and against
-  SeaCraft's damage solver, not against a published floodable length table. Not in the window yet.
+  SeaCraft's damage solver, not against a published floodable length table.
+- Floodable length in the window: Analysis ▸ Floodable length draws the curves, the permissible curve and each
+  compartment's triangle (within or over the permissible length, or not judged and why) over the hull's profile
+  and margin line, with the compartments table under it. Bulkheads drag along the plot (Escape cancels), Ctrl+click
+  adds one and Delete removes the selected one; each edit is one undo step and only re-judges the compartments,
+  never recomputes the curves. The curves follow model edits off the window thread, dimmed while out of date, and
+  Auto-recalculate can be turned off (then Recalculate or F5), as in the Heel view. Export SVG… and Copy CSV.
+- The floodable length layout (loading, permeabilities, margin line, factor, bulkheads) is saved in the project
+  file and is the starting point of `seacraft floodable` (`--no-layout` ignores it; each flag replaces its saved
+  value) and of the MCP tool `floodable_length` (`use_layout: false`). A saved bulkhead outside the hull is named
+  and its compartment left unjudged; one given on the command line is refused.
+- The design report gains a Floodable length section when the project saves a layout.
+- Control channel: `damage.floodable` (answered off the window thread, overrides never written to the project)
+  and `ui.set {"floodable": true}`; the MCP tool `floodable_length` runs connected to the window.
 
 ## 0.7.0 (2026-11-26)
 

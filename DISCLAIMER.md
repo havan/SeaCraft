@@ -51,7 +51,8 @@ calculations, in the figures read for this, show the same pattern, though not at
 program to the gaps measured. Nothing else about seakeeping has been compared with experiments: not other hulls,
 transom sterns, other headings, the irregular-sea statistics or the MSI.
 
-Floodable length curves (`seacraft floodable`, the MCP tool `floodable_length`) follow the definitions in Rawson &
+Floodable length curves (`seacraft floodable`, the MCP tool `floodable_length`, the window's Floodable length
+view, the design report's section and the control channel's `damage.floodable`) follow the definitions in Rawson &
 Tupper (*Basic Ship Theory*, Vol. 1) and Gillmer & Johnson (*Introduction to Naval Architecture*, 1982), the
 trial-waterline method of Gillmer & Johnson and the triangle check of Rawson & Tupper; neither book prints worked
 numbers. They are checked against a box barge's closed form and against SeaCraft's own

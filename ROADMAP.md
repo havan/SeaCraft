@@ -13,6 +13,9 @@ see [`DISCLAIMER.md`](DISCLAIMER.md).
 - Heel under trial weights: the equilibrium heel (or loll, or capsize), free to trim, in the window's Heel and
   righting arm view with B, G and the righting lever drawn live, on the command line (`seacraft heel`) and over MCP.
 - Loading conditions with tanks and free-surface correction; deterministic lost-buoyancy damage stability.
+- Floodable length curves for spacing watertight bulkheads, upright and free to trim, with the permissible length
+  and a bulkhead check, in the window's Floodable length view (bulkheads dragged along the plot), the design
+  report, on the command line (`seacraft floodable`) and over MCP.
 - Resistance by Holtrop-Mennen, Michell thin-ship theory and Savitsky; a hull optimiser.
 - The far-field thin-ship wave pattern behind a hull or catamaran (PNG, SVG contours, VTK), with the speed
   regime, wash height and catamaran interference: command line, MCP, the window's Wave pattern view, and the
@@ -21,6 +24,10 @@ see [`DISCLAIMER.md`](DISCLAIMER.md).
 - Lines plans (SVG, DXF, IGES), mesh exports (OBJ, STL, 3MF, PLY, HTML), an HTML design report.
 - Full-size building patterns: station moulds with the skin deducted, profile and raked transom, as a PDF
   tiled over ordinary paper, one page a pattern, SVG or DXF; the table of offsets as a PDF.
+- Plywood panels laid flat from a hard-chine hull, with measurements, nesting onto plywood sheets and cutting
+  files; an estimate of materials and weight (shell, glass and resin, seams, plywood sheets) that goes into a
+  loading condition.
+- English and Turkish in the window, on the command line and in every document SeaCraft writes.
 - A command line, a loopback control channel, and an MCP server for AI agents.
 
 ## Next
@@ -96,7 +103,11 @@ the mesh; it is not yet profiled.
 
 ### M4: More naval architecture
 
-- [ ] Floodable length curves.
+- [x] Floodable length curves: in the core, on the command line and over MCP (`seacraft floodable`,
+  `floodable_length`), in the window's Floodable length view with bulkheads dragged along the plot, in the design
+  report and over the control channel (`damage.floodable`), the layout saved in the project file. Checked against
+  a box barge's closed form and the damage solver (`docs/oracles.md` §53 to §55), not against a published
+  floodable length table.
 - [ ] VRML import, and edge extrusion in the GUI.
 - [x] One speed shared across the Performance tab and the Wave pattern view (resistance, waves, seakeeping).
 - [x] Grey out the resistance curve where the method does not apply: all of the Holtrop curve for a hull outside
@@ -113,7 +124,8 @@ the mesh; it is not yet profiled.
 - [x] Ship full licence texts with binaries: `cargo xtask dist` writes them from the crates that are compiled in.
 - [x] Add release packaging: a version tag builds a Linux archive, AppImage and Flatpak bundle, a Windows zip
   and macOS disk images, then creates a draft release (`.github/workflows/release.yml`, `packaging/`).
-- [ ] Make the first release: run the workflow, and have someone open the GUI on Windows and on a Mac.
+- [x] Make the first release: 0.3.0-beta.1 (2026-11-07) was the first, 0.7.0 (2026-11-26) the latest.
+- [ ] Have someone open the GUI on Windows and on a Mac; the builds there are tested only by CI.
 - [x] Decide on publishing to crates.io: not now. The people a release is for download a program, and the
   library API is not meant to be stable yet. Flathub waits too, since it must build from source.
 
@@ -174,7 +186,7 @@ These have no milestone and no date; the roadmap is not worked in order, and the
 | --- | --- | --- |
 | Validation | Closed-form cases and project scripts (`docs/oracles.md`) | Comparison with tank tests, trials and approved software |
 | Intact stability | Free-trim GZ, IMO A.749, IS Code weather criterion | Other criteria sets, stability booklet output |
-| Damage | Deterministic lost buoyancy | Probabilistic SOLAS, floodable length |
+| Damage | Deterministic lost buoyancy; floodable length in the window, the report, the command line and over MCP | Probabilistic SOLAS |
 | Resistance | Holtrop-Mennen, Michell, Savitsky, within each method's range | Appendage detail, sailing yacht performance |
 | Wave pattern | Far-field thin-ship (Michell) waves, checked against Kelvin's asymptotics | A measured wave cut to compare with, the wave profile on the hull, heel and trim |
 | Small craft | None | ISO 12217-2 STIX (the formula is in a paid standard) |
@@ -186,6 +198,7 @@ These have no milestone and no date; the roadmap is not worked in order, and the
 ## Known limits
 
 - `project.set` over the control channel is not undoable.
+- The materials schedule cannot be removed from the project in the window, only by undo or `project.set`.
 - The design report names no tanks or windage items, though the weather criterion counts them.
 - The crash recovery prompt shows its time in UTC, and undo history is not recovered.
 - Clipped tank overlays are drawn at subdivision level 2.

@@ -435,7 +435,12 @@ full-breadth compartment, centred there, that floods without immersing the
 margin line, ship upright and free to trim, one curve per permeability. With a
 factor of subdivision (`--factor`) and bulkhead positions (`--bulkheads`), each
 compartment is judged against the permissible length at its centre; `--svg`
-draws the curves with the terminals and the bulkhead triangles.
+draws the curves with the terminals and the bulkhead triangles. In the window,
+Analysis ▸ Floodable length draws the same curves with the bulkheads as lines
+you drag along the plot; the layout (loading, permeabilities, margin line,
+factor, bulkheads) is saved in the project file, where the command line
+(`--no-layout` ignores it), MCP (`use_layout`), the control channel
+(`damage.floodable`) and the design report's Floodable length section read it.
 
 ### Project file (`hull.seacraft.json`)
 
@@ -990,7 +995,7 @@ the hull, where the local disturbance it leaves out matters, and transom sterns 
   loads measuring the midship section at the LCF. `--mainframe` (or
   `mainframe_x` over MCP) measures it elsewhere — the demo hull's quoted
   `Cm`/`Cp` are the LCF values.
-* Not yet implemented: floodable length curves, VRML import, and edge extrusion in the GUI.
+* Not yet implemented: VRML import, and edge extrusion in the GUI.
   See [`ROADMAP.md`](ROADMAP.md).
 * FREE!ship's own sample models are binary `.fbm` files; SeaCraft targets the
   documented text `.fef` exchange format instead.

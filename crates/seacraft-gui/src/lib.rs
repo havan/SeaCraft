@@ -21,6 +21,7 @@ pub mod camera;
 pub mod commands;
 pub mod connected_presets;
 pub mod control;
+pub mod floodable_view;
 pub mod gpu_hull;
 pub mod heel_view;
 pub mod history;

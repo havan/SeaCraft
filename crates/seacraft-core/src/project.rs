@@ -59,6 +59,9 @@ pub struct Project {
     /// The laminate and seam schedule the builder entered, for the weight estimate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub materials: Option<crate::materials::Materials>,
+    /// The floodable length layout: loading, permeabilities, margin line, factor and bulkheads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floodable: Option<crate::floodable::FloodableSettings>,
     /// Keys written by a newer SeaCraft, kept for the round trip.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -77,6 +80,7 @@ impl Default for Project {
             requirements: None,
             kg: None,
             materials: None,
+            floodable: None,
             extra: serde_json::Map::new(),
         }
     }
@@ -234,6 +238,7 @@ impl Project {
             && self.requirements.is_none()
             && self.kg.is_none()
             && self.materials.is_none()
+            && self.floodable.is_none()
             && self.extra.is_empty()
     }
 
@@ -306,6 +311,11 @@ impl Project {
         if let Some(m) = &self.materials {
             m.validate().map_err(|e| format!("materials.{e}"))?;
         }
+        // The condition's name and the hull's ends are checked when the curves are drawn, not here: a renamed
+        // condition or an edited hull must not make the project unreadable.
+        if let Some(f) = &self.floodable {
+            crate::floodable::validate_layout(&f.options).map_err(|e| format!("floodable: {e}"))?;
+        }
         for c in &self.loading_conditions {
             crate::loading::validate(c)
                 .map_err(|e| format!("loading condition `{}`: {e}", c.name))?;
@@ -363,6 +373,21 @@ impl Project {
     /// A damage case by name, or the first one when `name` is `None`.
     pub fn damage_case(&self, name: Option<&str>) -> Result<&DamageCase, String> {
         pick("damage case", &self.damage_cases, name, |c| &c.name)
+    }
+
+    /// The loading the floodable length curves float: the design draft for `None`, else the named loading
+    /// condition with the project's windage.
+    pub fn floodable_case(&self, condition: Option<&str>) -> Result<DamageCase, String> {
+        let Some(name) = condition else {
+            return Ok(DamageCase::default());
+        };
+        if !self.loading_conditions.iter().any(|c| c.name == name) {
+            return Err(format!("no loading condition `{name}` in the project"));
+        }
+        self.resolve_damage_case(&DamageCase {
+            loading_condition_name: Some(name.to_owned()),
+            ..DamageCase::default()
+        })
     }
 
     /// `cond` with the project's windage added in front of its own.
@@ -748,5 +773,103 @@ mod tests {
         assert_eq!(Project::load_for_model(&model).unwrap(), Some(p));
         assert!(!dir.join("hull.seacraft.json.tmp").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const DEPARTURE: &str = "Departure — full stores, 75% fuel, 68% water";
+
+    fn with_layout() -> Project {
+        Project {
+            floodable: Some(crate::floodable::FloodableSettings {
+                condition: Some(DEPARTURE.into()),
+                options: crate::floodable::FloodableOptions {
+                    factor: Some(0.5),
+                    bulkheads: vec![3.0, 7.5],
+                    ..Default::default()
+                },
+            }),
+            ..demo_project()
+        }
+    }
+
+    #[test]
+    fn a_floodable_layout_round_trips() {
+        let p = with_layout();
+        let back = Project::from_json(&p.to_json()).unwrap();
+        assert_eq!(back, p);
+        assert!(!back.extra.contains_key("floodable"));
+        let v: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
+        assert_eq!(v["floodable"]["condition"], DEPARTURE);
+        assert_eq!(v["floodable"]["bulkheads"][1], 7.5);
+    }
+
+    #[test]
+    fn no_layout_writes_no_floodable_key() {
+        let v: serde_json::Value = serde_json::from_str(&demo_project().to_json()).unwrap();
+        assert!(v.get("floodable").is_none());
+    }
+
+    #[test]
+    fn a_partial_layout_reads_with_defaults_and_keeps_unknown_keys() {
+        let text = serde_json::json!({
+            "format": PROJECT_FORMAT,
+            "version": PROJECT_VERSION,
+            "floodable": {"bulkheads": [3.0]},
+            "from_the_future": {"a": 1}
+        })
+        .to_string();
+        let p = Project::from_json(&text).unwrap();
+        let f = p.floodable.as_ref().unwrap();
+        assert_eq!(f.options.bulkheads, vec![3.0]);
+        assert_eq!(
+            f.options.permeabilities,
+            crate::floodable::DEFAULT_PERMEABILITIES.to_vec()
+        );
+        assert_eq!(f.condition, None);
+        assert!(p.extra.contains_key("from_the_future"));
+        assert!(!p.extra.contains_key("floodable"));
+    }
+
+    #[test]
+    fn floodable_case_resolves_the_condition_or_names_the_missing_one() {
+        let p = with_layout();
+        let case = p.floodable_case(None).unwrap();
+        assert_eq!(case, DamageCase::default());
+        let case = p.floodable_case(Some(DEPARTURE)).unwrap();
+        let lc = case.loading_condition.unwrap();
+        assert_eq!(lc.name, DEPARTURE);
+        assert_eq!(lc.windage_extra[0].name, "Deckhouse");
+        let e = p.floodable_case(Some("nope")).unwrap_err();
+        assert!(e.contains("nope"), "{e}");
+    }
+
+    #[test]
+    fn a_layout_alone_is_worth_saving() {
+        let p = Project {
+            floodable: Some(crate::floodable::FloodableSettings::default()),
+            ..Default::default()
+        };
+        assert!(!p.is_empty());
+    }
+
+    #[test]
+    fn a_bad_layout_fails_to_load_but_a_missing_condition_or_far_bulkhead_does_not() {
+        let text = |floodable: serde_json::Value| {
+            serde_json::json!({
+                "format": PROJECT_FORMAT,
+                "version": PROJECT_VERSION,
+                "floodable": floodable,
+            })
+            .to_string()
+        };
+        let e =
+            Project::from_json(&text(serde_json::json!({"permeabilities": [1.5]}))).unwrap_err();
+        assert!(e.contains("permeability"), "{e}");
+        let e =
+            Project::from_json(&text(serde_json::json!({"bulkheads": [4.0, 2.0]}))).unwrap_err();
+        assert!(e.contains("bulkhead"), "{e}");
+        Project::from_json(&text(
+            serde_json::json!({"condition": "Gone", "bulkheads": [-50.0, 900.0]}),
+        ))
+        .unwrap();
     }
 }

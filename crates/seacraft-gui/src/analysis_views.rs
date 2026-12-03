@@ -36,18 +36,22 @@ pub enum AnalysisView {
     Heel,
     /// The far-field wave pattern: drawn by `wave_view`, computed live on the app's wave job.
     Waves,
+    /// Floodable length curves and the layout's bulkheads: drawn by `floodable_view`, computed on the
+    /// app's floodable job.
+    Floodable,
     Plates,
 }
 
 impl AnalysisView {
     /// Every view, in menu order.
-    pub const ALL: [AnalysisView; 7] = [
+    pub const ALL: [AnalysisView; 8] = [
         AnalysisView::HydroTable,
         AnalysisView::Bonjean,
         AnalysisView::Offsets,
         AnalysisView::TrimScan,
         AnalysisView::Waves,
         AnalysisView::Heel,
+        AnalysisView::Floodable,
         AnalysisView::Plates,
     ];
 
@@ -68,6 +72,7 @@ impl AnalysisView {
             AnalysisView::TrimScan => tr.s(Key::AnalysisViewTrimScan),
             AnalysisView::Heel => tr.s(Key::AnalysisViewHeel),
             AnalysisView::Waves => tr.s(Key::AnalysisViewWaves),
+            AnalysisView::Floodable => tr.s(Key::AnalysisViewFloodable),
             AnalysisView::Plates => tr.s(Key::AnalysisViewPlates),
         }
     }
@@ -81,10 +86,17 @@ impl AnalysisView {
         )
     }
 
-    /// Localized view tab label.
+    /// Localized view tab label: views that are not shown take a short name where the full one would
+    /// wrap the tab row in a narrow drawer.
     pub fn tab_label_tr(self, shown: bool, tr: seacraft_core::i18n::Tr) -> &'static str {
         match self {
             AnalysisView::Heel if !shown => tr.s(seacraft_core::i18n::Key::AnalysisViewHeelShort),
+            AnalysisView::Floodable if !shown => {
+                tr.s(seacraft_core::i18n::Key::AnalysisViewFloodableShort)
+            }
+            AnalysisView::Plates if !shown => {
+                tr.s(seacraft_core::i18n::Key::AnalysisViewPlatesShort)
+            }
             _ => self.label_tr(tr),
         }
     }
@@ -98,6 +110,7 @@ impl AnalysisView {
             AnalysisView::TrimScan => "trim_scan",
             AnalysisView::Heel => "heel",
             AnalysisView::Waves => "waves",
+            AnalysisView::Floodable => "floodable",
             AnalysisView::Plates => "plates",
         }
     }
@@ -117,10 +130,13 @@ impl AnalysisView {
         matches!(self, AnalysisView::HydroTable | AnalysisView::TrimScan)
     }
 
-    /// The view is computed on its slot's job by [`compute`], on *Compute* or F5. The wave pattern
-    /// and the Heel view are not: they recompute live on the app's own jobs.
+    /// The view is computed on its slot's job by [`compute`], on *Compute* or F5. The wave pattern,
+    /// the Heel view and the floodable length are not: they recompute live on the app's own jobs.
     pub fn uses_slot(self) -> bool {
-        !matches!(self, AnalysisView::Waves | AnalysisView::Heel)
+        !matches!(
+            self,
+            AnalysisView::Waves | AnalysisView::Heel | AnalysisView::Floodable
+        )
     }
 }
 
@@ -262,6 +278,9 @@ pub fn compute(
         }
         AnalysisView::Heel => {
             return Err("the Heel view is computed by the window's heel jobs".into())
+        }
+        AnalysisView::Floodable => {
+            return Err("the floodable length is computed by the window's floodable job".into())
         }
     })
 }
@@ -964,8 +983,8 @@ fn inputs(
                 .checkbox(&mut p.hold_volume, tr.s(Key::AnalysisInputHoldDisplacement))
                 .changed();
         }
-        // The wave and heel views draw their own inputs (`wave_view`, `heel_view`).
-        AnalysisView::Waves | AnalysisView::Heel => {}
+        // The wave, heel and floodable views draw their own inputs.
+        AnalysisView::Waves | AnalysisView::Heel | AnalysisView::Floodable => {}
         AnalysisView::Plates => {
             let p = &mut inputs.plates;
             let name = |l: PlateLayers| match l {

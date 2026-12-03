@@ -4484,6 +4484,8 @@ pub enum LoadingAction {
 pub struct LoadingPanel<'a> {
     pub project: &'a mut Project,
     pub selected: &'a mut usize,
+    /// The name being typed for the selected condition, kept between frames.
+    pub name_draft: &'a mut Option<NameDraft>,
     pub result: Option<&'a LoadingResult>,
     pub stale: bool,
     pub busy: bool,
@@ -4492,6 +4494,18 @@ pub struct LoadingPanel<'a> {
     /// The lightship a new condition starts from (the measured Δ at its
     /// LCB, at the design KG).
     pub lightship: WeightItem,
+}
+
+/// The name typed for a loading condition. A name another condition has stays here and out of the project,
+/// so no two conditions ever share a name and a rename always knows whose references to move.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NameDraft {
+    /// The condition's index.
+    condition: usize,
+    /// The condition's name in the project when the draft was last in step with it.
+    name: String,
+    /// What the name field shows.
+    text: String,
 }
 
 fn unique_condition_name(base: &str, existing: &[LoadingCondition], fallback: &str) -> String {
@@ -4561,6 +4575,26 @@ pub fn plot_gz_tr(ui: &mut egui::Ui, curves: &[(String, Vec<(f64, f64)>)], tr: T
 
 pub fn loading(ui: &mut egui::Ui, panel: LoadingPanel<'_>) -> LoadingAction {
     loading_tr(ui, panel, Tr::new(Locale::En))
+}
+
+/// Move the references to a condition from `old` to `new` after it is renamed. The dock never gives two
+/// conditions one name, so `old` was the renamed condition's alone; if another condition still has it (a
+/// project edited by hand), the references are left with that one.
+fn follow_rename(project: &mut Project, old: &str, new: &str) {
+    if project.loading_conditions.iter().any(|c| c.name == old) {
+        return;
+    }
+    let named = |n: &Option<String>| n.as_deref() == Some(old);
+    for case in &mut project.damage_cases {
+        if named(&case.loading_condition_name) {
+            case.loading_condition_name = Some(new.to_string());
+        }
+    }
+    if let Some(f) = project.floodable.as_mut() {
+        if named(&f.condition) {
+            f.condition = Some(new.to_string());
+        }
+    }
 }
 
 /// Localized form of [`loading`].
@@ -4660,6 +4694,12 @@ pub fn loading_tr(ui: &mut egui::Ui, panel: LoadingPanel<'_>, tr: Tr) -> Loading
                 case.loading_condition_name = None;
             }
         }
+        // The floodable layout floats the hull at its design draft instead, so the view can still compute.
+        if let Some(f) = panel.project.floodable.as_mut() {
+            if f.condition.as_deref() == Some(gone.as_str()) {
+                f.condition = None;
+            }
+        }
         if *panel.selected >= panel.project.loading_conditions.len() && *panel.selected > 0 {
             *panel.selected -= 1;
         }
@@ -4670,35 +4710,40 @@ pub fn loading_tr(ui: &mut egui::Ui, panel: LoadingPanel<'_>, tr: Tr) -> Loading
         return action;
     }
 
-    let cond = &mut panel.project.loading_conditions[*panel.selected];
-
-    // Editable name; damage cases that refer to it follow the rename.
-    let old_name = cond.name.clone();
+    // Editable name; damage cases and the floodable layout that refer to it follow the rename. A name
+    // another condition has stays in the draft, and the condition keeps its last name until it is unique.
+    let selected = *panel.selected;
+    let old_name = panel.project.loading_conditions[selected].name.clone();
+    let draft = panel.name_draft.get_or_insert_with(NameDraft::default);
+    if draft.condition != selected || draft.name != old_name {
+        *draft = NameDraft {
+            condition: selected,
+            name: old_name.clone(),
+            text: old_name.clone(),
+        };
+    }
     ui.horizontal(|ui| {
         ui.label(tr.s(Key::CommonNameColon));
-        if ui.text_edit_singleline(&mut cond.name).changed() {
-            action = LoadingAction::Changed;
-        }
+        ui.text_edit_singleline(&mut draft.text);
     });
-    let name = cond.name.clone();
-    if name != old_name {
-        for case in &mut panel.project.damage_cases {
-            if case.loading_condition_name.as_deref() == Some(old_name.as_str()) {
-                case.loading_condition_name = Some(name.clone());
-            }
-        }
-    }
-    if panel
+    let taken = panel
         .project
         .loading_conditions
         .iter()
-        .filter(|c| c.name == name)
-        .count()
-        > 1
-    {
-        ui.colored_label(theme::FAIL, tr.s(Key::LoadingDuplicateName));
+        .enumerate()
+        .any(|(i, c)| i != selected && c.name == draft.text);
+    if taken {
+        ui.colored_label(
+            theme::FAIL,
+            tr.fmt(Key::LoadingDuplicateName, &[("name", &old_name)]),
+        );
+    } else if draft.text != old_name {
+        draft.name = draft.text.clone();
+        panel.project.loading_conditions[selected].name = draft.text.clone();
+        follow_rename(panel.project, &old_name, &draft.text);
+        action = LoadingAction::Changed;
     }
-    let cond = &mut panel.project.loading_conditions[*panel.selected];
+    let cond = &mut panel.project.loading_conditions[selected];
 
     // Lightship
     ui.separator();
@@ -6326,6 +6371,71 @@ mod tests {
         assert!(sac_series(&nan)[0].1.is_empty());
     }
 
+    /// Conditions A and B, a damage case on each, and the floodable layout on A.
+    fn two_conditions() -> Project {
+        let condition = |name: &str| LoadingCondition {
+            name: name.into(),
+            lightship: WeightItem {
+                name: "Lightship".into(),
+                mass_t: 10.0,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            items: Vec::new(),
+            tanks: Vec::new(),
+            windage_extra: Vec::new(),
+            bilge: seacraft_core::weather::BilgeKind::Round,
+            downflooding_deg: None,
+        };
+        let case = |on: &str| seacraft_core::damage::DamageCase {
+            name: format!("on {on}"),
+            loading_condition_name: Some(on.into()),
+            ..Default::default()
+        };
+        Project {
+            loading_conditions: vec![condition("A"), condition("B")],
+            damage_cases: vec![case("A"), case("B")],
+            floodable: Some(seacraft_core::floodable::FloodableSettings {
+                condition: Some("A".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Rename condition `index` from what it is called to `new`, as one frame of the dock does.
+    fn rename(p: &mut Project, index: usize, new: &str) {
+        let old = std::mem::replace(&mut p.loading_conditions[index].name, new.into());
+        follow_rename(p, &old, new);
+    }
+
+    /// Whom the floodable layout and the two damage cases name.
+    fn references(p: &Project) -> [Option<&str>; 3] {
+        [
+            p.floodable.as_ref().unwrap().condition.as_deref(),
+            p.damage_cases[0].loading_condition_name.as_deref(),
+            p.damage_cases[1].loading_condition_name.as_deref(),
+        ]
+    }
+
+    #[test]
+    fn references_follow_a_rename() {
+        let mut p = two_conditions();
+        rename(&mut p, 0, "C");
+        assert_eq!(references(&p), [Some("C"), Some("C"), Some("B")]);
+    }
+
+    #[test]
+    fn a_name_another_condition_still_has_keeps_its_references() {
+        // Two conditions named A, as only a hand-edited project can have: the name cannot say whose
+        // the references are, so they stay with the condition that keeps it.
+        let mut p = two_conditions();
+        p.loading_conditions[1].name = "A".into();
+        rename(&mut p, 1, "E");
+        assert_eq!(references(&p), [Some("A"), Some("A"), Some("B")]);
+    }
+
     #[test]
     fn loading_panel_and_plot_gz_run_headlessly() {
         let ctx = egui::Context::default();
@@ -6338,6 +6448,7 @@ mod tests {
                 LoadingPanel {
                     project: &mut project,
                     selected: &mut selected,
+                    name_draft: &mut None,
                     result: None,
                     stale: false,
                     busy: false,
@@ -6396,6 +6507,7 @@ mod tests {
                 LoadingPanel {
                     project: &mut project,
                     selected: &mut selected,
+                    name_draft: &mut None,
                     result: None,
                     stale: true,
                     busy: false,
@@ -7344,6 +7456,7 @@ mod tests {
                     LoadingPanel {
                         project: &mut project,
                         selected: &mut selected,
+                        name_draft: &mut None,
                         result: Some(result),
                         stale: false,
                         busy: false,

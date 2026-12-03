@@ -114,7 +114,7 @@ the skin deducted (ask the builder for skin_mm; it defaults to none), export_off
 Project data: project_get and project_set read and write the design sidecar (loading conditions, compartments, damage cases, windage).
 Evaluate loading conditions with loading_condition {name} (or inline case / case_path).
 Evaluate damage stability with damage_stability {name} (or inline case / case_path).
-Draw floodable length curves (bulkhead spacing) with floodable_length {condition | displacement_t, lcg}.
+Draw floodable length curves (bulkhead spacing) with floodable_length {condition | displacement_t, lcg}; it starts from the project's saved layout (use_layout: false ignores it).
 Tool failures come back as a normal result with isError true and a message; protocol errors are JSON-RPC errors.
 Resources: seacraft://hull (summary of the loaded hull) and seacraft://tools (catalogue with each tool's effect).";
 
@@ -1715,11 +1715,12 @@ impl McpServer {
     }
 
     fn floodable_length(&mut self, a: &Map<String, Value>) -> Result<Value, String> {
-        use seacraft_core::floodable::{self, FloodableOptions};
+        use seacraft_core::floodable;
         let err = |e: String| format!("floodable_length: {e}");
         let locale = opt_locale(a)?;
+        let use_layout = opt_bool(a, "use_layout").map_err(err)?.unwrap_or(true);
         let displacement = opt_number(a, "displacement_t")?;
-        let condition = str_arg(a, "condition");
+        let condition = opt_str(a, "condition").map_err(err)?;
         if displacement.is_some() && condition.is_some() {
             return Err(err(
                 "give either `condition` or `displacement_t`, not both".into()
@@ -1729,34 +1730,65 @@ impl McpServer {
         if lcg.is_some() && displacement.is_none() {
             return Err(err("`lcg` needs `displacement_t`".into()));
         }
-        let mut case = seacraft_core::damage::DamageCase::default();
-        if let Some(d) = displacement {
-            // KG does not enter the floodable length; set, it selects the explicit loading.
-            case.displacement_t = Some(d);
-            case.kg = Some(0.0);
-            case.lcg = lcg;
-        } else if let Some(name) = condition {
-            case.loading_condition_name = Some(name.to_owned());
-            case = self.project.resolve_damage_case(&case).map_err(err)?;
+        // The project's saved layout is the base; each field given replaces its saved value. A project file
+        // that failed to load has no layout to start from: say so rather than compute with the defaults.
+        if use_layout {
+            if let Some(e) = &self.project_error {
+                return Err(err(format!(
+                    "the project file failed to load: {e}; pass `use_layout: false` to compute without it"
+                )));
+            }
         }
-        let mut opts = FloodableOptions::default();
+        let saved = if use_layout {
+            self.project.floodable.clone()
+        } else {
+            None
+        };
+        let from_layout = saved.is_some();
+        let mut settings = saved.unwrap_or_default();
         if let Some(v) = a.get("permeabilities").filter(|v| !v.is_null()) {
-            opts.permeabilities = numbers(v, "permeabilities")?;
+            settings.options.permeabilities = numbers(v, "permeabilities")?;
         }
         if let Some(m) = opt_number(a, "margin_m")? {
-            opts.margin_m = m;
+            settings.options.margin_m = m;
         }
-        opts.factor = opt_number(a, "factor")?;
-        if let Some(v) = a.get("bulkheads").filter(|v| !v.is_null()) {
-            opts.bulkheads = numbers(v, "bulkheads")?;
+        if let Some(f) = opt_number(a, "factor")? {
+            settings.options.factor = Some(f);
         }
+        let given_bulkheads = a.get("bulkheads").filter(|v| !v.is_null());
+        if let Some(v) = given_bulkheads {
+            settings.options.bulkheads = numbers(v, "bulkheads")?;
+        }
+        // Loading, resolved after the overrides: `displacement_t`, else `condition`, else the layout's, else
+        // the session's draft.
+        let case = if let Some(d) = displacement {
+            seacraft_core::damage::DamageCase {
+                displacement_t: Some(d),
+                // KG does not enter the floodable length; set, it selects the explicit loading.
+                kg: Some(0.0),
+                lcg,
+                ..Default::default()
+            }
+        } else {
+            self.project
+                .floodable_case(condition.or(settings.condition.as_deref()))
+                .map_err(err)?
+        };
+        let opts = settings.options;
         let level = match a.get("level") {
             None | Some(Value::Null) => self.opts.subdivision.level,
             Some(_) => level_arg(a)?,
         };
         let mut hopts = self.opts.clone();
         hopts.subdivision.level = level;
-        let res = floodable::evaluate(&self.surface, &hopts, &case, &opts).map_err(err)?;
+        // Saved bulkheads are judged leniently (one outside the hull is named, not refused); bulkheads given
+        // here must lie inside the hull.
+        let res = if from_layout && given_bulkheads.is_none() {
+            floodable::evaluate_layout(&self.surface, &hopts, &case, &opts)
+        } else {
+            floodable::evaluate(&self.surface, &hopts, &case, &opts)
+        }
+        .map_err(err)?;
         let mut written = None;
         if let Some(path) = str_arg(a, "svg_path").filter(|s| !s.trim().is_empty()) {
             let tr = Tr::new(locale);
@@ -1772,6 +1804,10 @@ impl McpServer {
         if let Some(o) = v.as_object_mut() {
             o.insert("backend".into(), json!("headless"));
             o.insert("written".into(), json!(written));
+            o.insert(
+                "layout".into(),
+                json!(if from_layout { "project" } else { "none" }),
+            );
         }
         Ok(v)
     }
@@ -3597,14 +3633,19 @@ pub fn tool_definitions() -> Vec<Value> {
              centred there, that can flood (lost buoyancy, permeability mu) without immersing the margin line, \
              ship upright and free to trim. One curve per permeability (default 0.60, 0.85, 0.95). With `factor` \
              (factor of subdivision, 0-1) and `bulkheads` (x positions, aft to forward) each compartment is judged \
-             against the permissible length at its centre (passed, failed, or null when the curve does not reach \
-             it). Loading: a project `condition`, or `displacement_t` with optional `lcg`, or else the hull at the \
-             session's draft, as `damage_stability` takes it: the design draft until a call such as hydro_compute \
-             or optimize_hull measures at another. Give `svg_path` to also write the plot. Checked against a box barge's closed form and the damage \
+             against the permissible length at its centre (passed: within it, failed: over it, or null when not \
+             judged: the curve does not reach it, or a saved bulkhead lies outside the hull). The project's saved \
+             layout (permeabilities, margin, factor, bulkheads, loading) is the starting point: each argument \
+             given replaces its saved value, omitted or null keeps it, and `use_layout: false` ignores the layout; \
+             nothing is written to the project. Loading: `displacement_t` with optional `lcg`, else `condition`, \
+             else the layout's condition, else the hull at the session's draft, as `damage_stability` takes it: the \
+             design draft until a call such as hydro_compute or optimize_hull measures at another. Runs connected \
+             to the SeaCraft window too (on the window's model and project). Give `svg_path` to also write the plot. Checked against a box barge's closed form and the damage \
              solver; not against a published floodable length table.",
             obj(
                 json!({
                     "condition": string("Name of a loading condition in the project"),
+                    "use_layout": boolean("Start from the floodable length layout saved in the project (default true)"),
                     "displacement_t": number("Displacement in tonnes, instead of a condition"),
                     "lcg": number("Longitudinal centre of gravity (m, model x), with displacement_t"),
                     "permeabilities": {"type": "array", "items": {"type": "number"}, "description": "One curve per permeability, each in (0, 1]"},
@@ -4584,11 +4625,7 @@ impl Remote {
                 }
                 self.request("damage.compute", p)
             }
-            "floodable_length" => Err(
-                "floodable_length does not run while connected to the SeaCraft window yet; use the headless \
-                 server (seacraft mcp without --connect) or `seacraft floodable`"
-                    .into(),
-            ),
+            "floodable_length" => self.request("damage.floodable", Value::Object(a.clone())),
             "seakeeping_raos" => self.request("seakeeping.compute", Value::Object(a.clone())),
             "seakeeping_irregular" => {
                 self.request("seakeeping.irregular", Value::Object(a.clone()))
@@ -8428,5 +8465,178 @@ mod tests {
         assert!(bad_msg.contains("locale"), "{bad_msg}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A headless server whose project saves a floodable length layout: one permeability, a factor and two
+    /// bulkheads, edited by `edit`.
+    fn floodable_server(
+        edit: impl FnOnce(&mut seacraft_core::floodable::FloodableSettings),
+    ) -> McpServer {
+        let mut s = McpServer::new();
+        let mut l = seacraft_core::floodable::FloodableSettings::default();
+        l.options.permeabilities = vec![0.85];
+        l.options.factor = Some(0.5);
+        l.options.bulkheads = vec![4.0, 8.0];
+        edit(&mut l);
+        s.project.floodable = Some(l);
+        s
+    }
+
+    #[test]
+    fn floodable_length_uses_the_project_layout() {
+        let mut s = floodable_server(|_| {});
+        let res = ok(&mut s, 1, "floodable_length", json!({"level": 1}));
+        assert_eq!(res["layout"], "project", "{res}");
+        assert_eq!(res["factor"], 0.5);
+        assert_eq!(res["curves"].as_array().unwrap().len(), 1);
+        assert_eq!(res["curves"][0]["checks"].as_array().unwrap().len(), 3);
+        // A field given replaces its saved value, and nothing is written to the project.
+        let before = s.project.clone();
+        let res = ok(
+            &mut s,
+            2,
+            "floodable_length",
+            json!({"level": 1, "permeabilities": [0.6, 0.95], "bulkheads": [6.0]}),
+        );
+        assert_eq!(res["curves"].as_array().unwrap().len(), 2);
+        assert_eq!(res["curves"][0]["checks"].as_array().unwrap().len(), 2);
+        assert_eq!(res["factor"], 0.5);
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn floodable_length_refuses_a_project_that_failed_to_load() {
+        let mut s = McpServer::new();
+        s.project_error = Some("bad json".into());
+        let msg = fails(&mut s, 1, "floodable_length", json!({"level": 1}));
+        assert!(msg.contains("failed to load"), "{msg}");
+        // Leaving the layout out is the way past it.
+        let res = ok(
+            &mut s,
+            2,
+            "floodable_length",
+            json!({"level": 1, "use_layout": false}),
+        );
+        assert_eq!(res["layout"], "none", "{res}");
+    }
+
+    #[test]
+    fn floodable_length_use_layout_false() {
+        let mut s = floodable_server(|_| {});
+        let res = ok(
+            &mut s,
+            1,
+            "floodable_length",
+            json!({"level": 1, "use_layout": false}),
+        );
+        assert_eq!(res["layout"], "none");
+        assert_eq!(res["curves"].as_array().unwrap().len(), 3);
+        assert_eq!(res["curves"][0]["checks"].as_array().unwrap().len(), 0);
+        assert_eq!(res["factor"], Value::Null);
+        // A wrong type is refused by the tool's schema, as a protocol error, before the tool runs.
+        for (id, args) in [
+            (2, json!({"use_layout": "no"})),
+            (3, json!({"condition": 7})),
+        ] {
+            let key = args.as_object().unwrap().keys().next().unwrap().clone();
+            let r = request(
+                &mut s,
+                id,
+                "tools/call",
+                json!({"name": "floodable_length", "arguments": args}),
+            );
+            assert_eq!(r["error"]["code"], -32602, "{r}");
+            assert!(
+                r["error"]["message"].as_str().unwrap().contains(&key),
+                "{r}"
+            );
+        }
+    }
+
+    #[test]
+    fn floodable_length_saved_bulkhead_past_the_end_is_not_judged() {
+        let mut s = floodable_server(|l| l.options.bulkheads = vec![4.0, 400.0]);
+        let res = ok(&mut s, 1, "floodable_length", json!({"level": 1}));
+        let checks = res["curves"][0]["checks"].as_array().unwrap();
+        assert_eq!(checks.last().unwrap()["passed"], Value::Null, "{res}");
+        assert!(
+            res["warnings"].to_string().contains("400"),
+            "the outside bulkhead is named: {res}"
+        );
+    }
+
+    #[test]
+    fn floodable_length_explicit_bulkhead_past_the_end_is_refused() {
+        let mut s = floodable_server(|_| {});
+        let err = fails(
+            &mut s,
+            1,
+            "floodable_length",
+            json!({"level": 1, "bulkheads": [4.0, 400.0]}),
+        );
+        assert!(err.contains("bulkhead"), "{err}");
+    }
+
+    #[test]
+    fn floodable_length_omitted_factor_keeps_the_saved_one() {
+        let mut s = floodable_server(|_| {});
+        let res = ok(
+            &mut s,
+            1,
+            "floodable_length",
+            json!({"level": 1, "factor": null}),
+        );
+        assert_eq!(res["factor"], 0.5);
+        let res = ok(
+            &mut s,
+            2,
+            "floodable_length",
+            json!({"level": 1, "factor": 0.8}),
+        );
+        assert_eq!(res["factor"], 0.8);
+    }
+
+    #[test]
+    fn floodable_length_displacement_over_saved_condition() {
+        let mut s = floodable_server(|l| l.condition = Some("Gone".into()));
+        let err = fails(&mut s, 1, "floodable_length", json!({"level": 1}));
+        assert!(err.contains("Gone"), "{err}");
+        let res = ok(
+            &mut s,
+            2,
+            "floodable_length",
+            json!({"level": 1, "displacement_t": 8.0, "lcg": 5.5}),
+        );
+        assert!(
+            (res["displacement_t"].as_f64().unwrap() - 8.0).abs() < 1e-9,
+            "{res}"
+        );
+    }
+
+    /// Connected to the app, floodable_length forwards to `damage.floodable` with the arguments given.
+    #[test]
+    fn connected_floodable_length_forwards() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let reply = br#"{"ok":true,"result":{"curves":[],"layout":"project","backend":"app","written":null,"revision":3,"model_changed":false}}"#;
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = std::io::BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read");
+            let v: Value = serde_json::from_str(line.trim()).expect("json");
+            stream.write_all(reply).expect("write");
+            stream.write_all(b"\n").expect("write");
+            (v["method"].clone(), v["params"].clone())
+        });
+        let mut s = McpServer::connect_no_auth(&addr.to_string()).expect("connect");
+        let args = json!({"use_layout": false, "factor": 0.6, "bulkheads": [3.0, 6.0], "level": 2});
+        let r = ok(&mut s, 1, "floodable_length", args.clone());
+        assert_eq!(r["backend"], "app");
+        assert_eq!(r["layout"], "project");
+        let (method, params) = handle.join().expect("server thread finished");
+        assert_eq!(method, "damage.floodable");
+        assert_eq!(params, args);
     }
 }

@@ -136,18 +136,31 @@ fn floodable_rejects_bad_bulkheads() {
     assert!(err.contains("bulkhead"), "{err}");
 }
 
-/// `--project` only names where `--condition` is looked up; alone, it would be ignored without a word.
+/// `--project` alone reads that project's floodable layout.
 #[test]
-fn floodable_project_needs_a_condition() {
+fn project_alone_gives_the_layout() {
+    let dir = Scratch::new("project-alone");
+    let project = dir.path("elsewhere.seacraft.json");
+    std::fs::write(
+        &project,
+        layout_json(r#"{"bulkheads": [3.0, 8.0], "factor": 0.5}"#),
+    )
+    .unwrap();
     let hull = example("demo-hull.fef");
-    let project = example("demo-hull.seacraft.json");
-    let out = run_lang(
+    let v = json_of(&run_lang(
         "en",
-        &["floodable", &hull, "--level", "2", "--project", &project],
-    );
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("--condition"), "{err}");
+        &[
+            "floodable",
+            &hull,
+            "--level",
+            "2",
+            "--project",
+            project.to_str().unwrap(),
+            "--json",
+        ],
+    ));
+    assert_eq!(v["curves"][0]["checks"].as_array().unwrap().len(), 3);
+    assert_eq!(v["factor"].as_f64(), Some(0.5));
 }
 
 /// A curve with no points is reported on stderr with `--csv` too, in the chosen language, and stdout stays the
@@ -216,4 +229,182 @@ fn floodable_table_lists_unjudged_compartments_without_a_curve() {
         4,
         "{text}"
     );
+}
+
+/// A temporary folder, removed when dropped.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("seacraft-floodable-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+
+    /// The demo hull copied in, with `sidecar` next to it when given; returns the hull's path.
+    fn hull(&self, sidecar: Option<&str>) -> String {
+        let hull = self.path("demo-hull.fef");
+        std::fs::copy(example("demo-hull.fef"), &hull).unwrap();
+        if let Some(text) = sidecar {
+            std::fs::write(self.path("demo-hull.seacraft.json"), text).unwrap();
+        }
+        hull.to_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn layout_json(floodable: &str) -> String {
+    format!(r#"{{"format": "seacraft-project", "version": 1, "floodable": {floodable}}}"#)
+}
+
+fn json_of(out: &Output) -> serde_json::Value {
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json")
+}
+
+const SAVED: &str = r#"{"bulkheads": [3.0, 8.0], "factor": 0.5, "permeabilities": [0.85]}"#;
+
+#[test]
+fn uses_the_sidecar_layout() {
+    let dir = Scratch::new("sidecar");
+    let hull = dir.hull(Some(&layout_json(SAVED)));
+    let out = run_lang("en", &["floodable", &hull, "--level", "2", "--json"]);
+    let v = json_of(&out);
+    let curves = v["curves"].as_array().unwrap();
+    assert_eq!(curves.len(), 1);
+    assert_eq!(curves[0]["checks"].as_array().unwrap().len(), 3);
+    assert_eq!(v["factor"].as_f64(), Some(0.5));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("demo-hull.seacraft.json"), "{err}");
+}
+
+#[test]
+fn a_flag_overrides_the_layout() {
+    let dir = Scratch::new("override");
+    let hull = dir.hull(Some(&layout_json(SAVED)));
+    let v = json_of(&run_lang(
+        "en",
+        &[
+            "floodable",
+            &hull,
+            "--level",
+            "2",
+            "--factor",
+            "0.8",
+            "--json",
+        ],
+    ));
+    assert_eq!(v["factor"].as_f64(), Some(0.8));
+    assert_eq!(v["curves"][0]["checks"].as_array().unwrap().len(), 3);
+    assert_eq!(v["curves"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn no_layout_ignores_it() {
+    let dir = Scratch::new("no-layout");
+    let hull = dir.hull(Some(&layout_json(SAVED)));
+    let out = run_lang(
+        "en",
+        &["floodable", &hull, "--level", "2", "--no-layout", "--json"],
+    );
+    let v = json_of(&out);
+    assert_eq!(v["curves"].as_array().unwrap().len(), 3);
+    assert!(v["curves"][0]["checks"].as_array().unwrap().is_empty());
+    assert!(v["factor"].is_null());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("seacraft.json"));
+}
+
+#[test]
+fn saved_bulkhead_past_the_end_still_draws() {
+    let dir = Scratch::new("past-end");
+    let hull = dir.hull(Some(&layout_json(
+        r#"{"bulkheads": [6.0, 20.0], "permeabilities": [0.85]}"#,
+    )));
+    let v = json_of(&run_lang(
+        "en",
+        &["floodable", &hull, "--level", "2", "--json"],
+    ));
+    let checks = v["curves"][0]["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 2);
+    assert!(checks[1]["passed"].is_null());
+    let text = stdout("en", &["floodable", &hull, "--level", "2"]);
+    assert!(text.contains("lies outside the hull"), "{text}");
+}
+
+#[test]
+fn explicit_bulkhead_past_the_end_is_refused() {
+    let dir = Scratch::new("explicit-past-end");
+    let hull = dir.hull(Some(&layout_json(SAVED)));
+    let out = run_lang(
+        "en",
+        &["floodable", &hull, "--level", "2", "--bulkheads", "6,20"],
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("bulkhead"));
+}
+
+#[test]
+fn no_sidecar_unchanged() {
+    let dir = Scratch::new("no-sidecar");
+    let hull = dir.hull(None);
+    let out = run_lang("en", &["floodable", &hull, "--level", "2", "--json"]);
+    let v = json_of(&out);
+    assert_eq!(v["curves"].as_array().unwrap().len(), 3);
+    assert!(v["curves"][0]["checks"].as_array().unwrap().is_empty());
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The verdict says within or over the permissible length, never pass or fail.
+#[test]
+fn the_table_words_the_verdict() {
+    let hull = example("demo-hull.fef");
+    let text = stdout(
+        "en",
+        &[
+            "floodable",
+            &hull,
+            "--level",
+            "2",
+            "--bulkheads",
+            "3,6,9",
+            "--factor",
+            "0.5",
+        ],
+    );
+    assert!(text.contains("the permissible length"), "{text}");
+    assert!(
+        !text.contains("passes") && !text.contains("fails"),
+        "{text}"
+    );
+}
+
+/// `--no-layout` without `--condition` never needs the sidecar, so one SeaCraft cannot read (a newer version's,
+/// or a broken one) does not stop the command, as before the layout was saved there.
+#[test]
+fn no_layout_runs_beside_an_unreadable_sidecar() {
+    let dir = Scratch::new("unreadable");
+    let hull = dir.hull(Some("{ this is not json"));
+    let out = run_lang(
+        "en",
+        &["floodable", &hull, "--level", "1", "--no-layout", "--json"],
+    );
+    assert_eq!(json_of(&out)["curves"].as_array().unwrap().len(), 3);
 }
