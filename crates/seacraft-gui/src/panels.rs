@@ -4484,6 +4484,8 @@ pub enum LoadingAction {
 pub struct LoadingPanel<'a> {
     pub project: &'a mut Project,
     pub selected: &'a mut usize,
+    /// The references a renamed condition took into a name another condition has, held between frames.
+    pub held: &'a mut Option<HeldReferences>,
     pub result: Option<&'a LoadingResult>,
     pub stale: bool,
     pub busy: bool,
@@ -4492,6 +4494,21 @@ pub struct LoadingPanel<'a> {
     /// The lightship a new condition starts from (the measured Δ at its
     /// LCB, at the design KG).
     pub lightship: WeightItem,
+}
+
+/// The references that followed a condition's rename into a name another condition also has. The name alone
+/// cannot say whose they are, so the Loading dock holds them until the name moves on: renamed again, they
+/// follow it, and the other condition's references stay with that one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeldReferences {
+    /// The renamed condition's index.
+    pub condition: usize,
+    /// The shared name the references now hold.
+    pub name: String,
+    /// The damage cases that followed it, by index.
+    pub damage_cases: Vec<usize>,
+    /// Whether the floodable layout followed it.
+    pub floodable: bool,
 }
 
 fn unique_condition_name(base: &str, existing: &[LoadingCondition], fallback: &str) -> String {
@@ -4561,6 +4578,66 @@ pub fn plot_gz_tr(ui: &mut egui::Ui, curves: &[(String, Vec<(f64, f64)>)], tr: T
 
 pub fn loading(ui: &mut egui::Ui, panel: LoadingPanel<'_>) -> LoadingAction {
     loading_tr(ui, panel, Tr::new(Locale::En))
+}
+
+/// Move the references of condition `index` from `old` to `new` after a rename. While another condition
+/// has `old` too, the name alone cannot say whose references are whose: `held` says which came with the
+/// condition that took the shared name, and the rest are the other's. While another condition has `new`,
+/// the moved references are held for the next rename.
+fn follow_rename(
+    project: &mut Project,
+    index: usize,
+    old: &str,
+    new: &str,
+    held: &mut Option<HeldReferences>,
+) {
+    let all: Vec<usize> = (0..project.damage_cases.len()).collect();
+    let shared_old = project.loading_conditions.iter().any(|c| c.name == old);
+    // Held references under another name stay held: that pair still shares it.
+    let mine = held.take_if(|h| h.name == old);
+    let (cases, floodable): (Vec<usize>, bool) = match mine {
+        Some(h) if h.name == old && h.condition == index => (h.damage_cases, h.floodable),
+        // The other condition with the held name: the references not held are its.
+        Some(h) if h.name == old => (
+            all.into_iter()
+                .filter(|i| !h.damage_cases.contains(i))
+                .collect(),
+            !h.floodable,
+        ),
+        // Passing through a name another condition has: its references stay with it.
+        _ if shared_old => (Vec::new(), false),
+        _ => (all, true),
+    };
+    let named = |n: &Option<String>| n.as_deref() == Some(old);
+    let mut moved = Vec::new();
+    for i in cases {
+        if let Some(case) = project.damage_cases.get_mut(i) {
+            if named(&case.loading_condition_name) {
+                case.loading_condition_name = Some(new.to_string());
+                moved.push(i);
+            }
+        }
+    }
+    let mut layout_moved = false;
+    if let Some(f) = project.floodable.as_mut() {
+        if floodable && named(&f.condition) {
+            f.condition = Some(new.to_string());
+            layout_moved = true;
+        }
+    }
+    let shared_new = project
+        .loading_conditions
+        .iter()
+        .enumerate()
+        .any(|(i, c)| i != index && c.name == new);
+    if shared_new && (!moved.is_empty() || layout_moved) {
+        *held = Some(HeldReferences {
+            condition: index,
+            name: new.to_string(),
+            damage_cases: moved,
+            floodable: layout_moved,
+        });
+    }
 }
 
 /// Localized form of [`loading`].
@@ -4652,6 +4729,7 @@ pub fn loading_tr(ui: &mut egui::Ui, panel: LoadingPanel<'_>, tr: Tr) -> Loading
             .loading_conditions
             .remove(*panel.selected)
             .name;
+        *panel.held = None;
         // A damage case that used it falls back to its own particulars,
         // rather than naming a condition that no longer exists (which would
         // make the project unsavable).
@@ -4681,24 +4759,8 @@ pub fn loading_tr(ui: &mut egui::Ui, panel: LoadingPanel<'_>, tr: Tr) -> Loading
         }
     });
     let name = cond.name.clone();
-    // A name another condition still has is that condition's: its references stay with it (the edited name
-    // passed through a duplicate on its way to another).
-    let old_still_used = panel
-        .project
-        .loading_conditions
-        .iter()
-        .any(|c| c.name == old_name);
-    if name != old_name && !old_still_used {
-        for case in &mut panel.project.damage_cases {
-            if case.loading_condition_name.as_deref() == Some(old_name.as_str()) {
-                case.loading_condition_name = Some(name.clone());
-            }
-        }
-        if let Some(f) = panel.project.floodable.as_mut() {
-            if f.condition.as_deref() == Some(old_name.as_str()) {
-                f.condition = Some(name.clone());
-            }
-        }
+    if name != old_name {
+        follow_rename(panel.project, *panel.selected, &old_name, &name, panel.held);
     }
     if panel
         .project
@@ -6338,6 +6400,100 @@ mod tests {
         assert!(sac_series(&nan)[0].1.is_empty());
     }
 
+    /// Conditions A and B, a damage case on each, and the floodable layout on A.
+    fn two_conditions() -> Project {
+        let condition = |name: &str| LoadingCondition {
+            name: name.into(),
+            lightship: WeightItem {
+                name: "Lightship".into(),
+                mass_t: 10.0,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            items: Vec::new(),
+            tanks: Vec::new(),
+            windage_extra: Vec::new(),
+            bilge: seacraft_core::weather::BilgeKind::Round,
+            downflooding_deg: None,
+        };
+        let case = |on: &str| seacraft_core::damage::DamageCase {
+            name: format!("on {on}"),
+            loading_condition_name: Some(on.into()),
+            ..Default::default()
+        };
+        Project {
+            loading_conditions: vec![condition("A"), condition("B")],
+            damage_cases: vec![case("A"), case("B")],
+            floodable: Some(seacraft_core::floodable::FloodableSettings {
+                condition: Some("A".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Rename condition `index` from what it is called to `new`, as one frame of the dock does.
+    fn rename(p: &mut Project, index: usize, new: &str, held: &mut Option<HeldReferences>) {
+        let old = std::mem::replace(&mut p.loading_conditions[index].name, new.into());
+        follow_rename(p, index, &old, new, held);
+    }
+
+    /// Whom the floodable layout and the two damage cases name.
+    fn references(p: &Project) -> [Option<&str>; 3] {
+        [
+            p.floodable.as_ref().unwrap().condition.as_deref(),
+            p.damage_cases[0].loading_condition_name.as_deref(),
+            p.damage_cases[1].loading_condition_name.as_deref(),
+        ]
+    }
+
+    #[test]
+    fn references_follow_a_rename_through_a_shared_name() {
+        let mut p = two_conditions();
+        let mut held = None;
+        rename(&mut p, 0, "B", &mut held);
+        assert_eq!(references(&p), [Some("B"), Some("B"), Some("B")]);
+        rename(&mut p, 0, "C", &mut held);
+        assert_eq!(references(&p), [Some("C"), Some("C"), Some("B")]);
+        assert_eq!(held, None, "nothing is held once the name is unique");
+    }
+
+    #[test]
+    fn the_other_condition_keeps_its_references_under_a_shared_name() {
+        let mut p = two_conditions();
+        let mut held = None;
+        rename(&mut p, 0, "B", &mut held);
+        // The condition that had the name first moves on; only its own references go with it.
+        rename(&mut p, 1, "D", &mut held);
+        assert_eq!(references(&p), [Some("B"), Some("B"), Some("D")]);
+    }
+
+    #[test]
+    fn passing_through_another_name_takes_none_of_its_references() {
+        let mut p = two_conditions();
+        let mut held = None;
+        rename(&mut p, 1, "A", &mut held);
+        rename(&mut p, 1, "E", &mut held);
+        assert_eq!(
+            references(&p),
+            [Some("A"), Some("A"), Some("E")],
+            "A keeps the layout and its damage case"
+        );
+    }
+
+    #[test]
+    fn a_rename_elsewhere_keeps_the_held_references() {
+        let mut p = two_conditions();
+        p.loading_conditions.push(p.loading_conditions[0].clone());
+        p.loading_conditions[2].name = "Z".into();
+        let mut held = None;
+        rename(&mut p, 0, "B", &mut held);
+        rename(&mut p, 2, "Y", &mut held);
+        rename(&mut p, 0, "C", &mut held);
+        assert_eq!(references(&p), [Some("C"), Some("C"), Some("B")]);
+    }
+
     #[test]
     fn loading_panel_and_plot_gz_run_headlessly() {
         let ctx = egui::Context::default();
@@ -6350,6 +6506,7 @@ mod tests {
                 LoadingPanel {
                     project: &mut project,
                     selected: &mut selected,
+                    held: &mut None,
                     result: None,
                     stale: false,
                     busy: false,
@@ -6408,6 +6565,7 @@ mod tests {
                 LoadingPanel {
                     project: &mut project,
                     selected: &mut selected,
+                    held: &mut None,
                     result: None,
                     stale: true,
                     busy: false,
@@ -7356,6 +7514,7 @@ mod tests {
                     LoadingPanel {
                         project: &mut project,
                         selected: &mut selected,
+                        held: &mut None,
                         result: Some(result),
                         stale: false,
                         busy: false,

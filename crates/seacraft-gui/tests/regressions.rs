@@ -385,6 +385,37 @@ fn a_rename_through_a_duplicate_name_does_not_take_the_references() {
 }
 
 #[test]
+fn a_rename_through_a_duplicate_name_keeps_its_own_references() {
+    let (mut app, cond, _) = demo_with_cases();
+    let mut spare = cond.clone();
+    spare.name = "Spare".into();
+    app.project_mut_for_test().loading_conditions.push(spare);
+    app.project_mut_for_test().floodable = Some(seacraft_core::floodable::FloodableSettings {
+        condition: Some(cond.name.clone()),
+        ..Default::default()
+    });
+    app.set_show_loading(true);
+    let mut w = Window::new(app);
+    // The used condition passes through the spare's name on its way to another.
+    w.retype(&cond.name, "Spare");
+    w.retype("Spare", "Other");
+    let p = w.app.project();
+    assert_eq!(p.loading_conditions[0].name, "Other");
+    assert_eq!(p.loading_conditions[1].name, "Spare");
+    assert_eq!(
+        p.floodable.as_ref().unwrap().condition.as_deref(),
+        Some("Other"),
+        "the layout follows its condition"
+    );
+    assert_eq!(
+        p.damage_cases[1].loading_condition_name.as_deref(),
+        Some("Other"),
+        "the damage case follows its condition"
+    );
+    assert!(p.validate().is_ok(), "{:?}", p.validate());
+}
+
+#[test]
 fn c13_renaming_a_compartment_follows_into_damage_cases() {
     let (mut app, _, comp) = demo_with_cases();
     app.set_show_damage(true);

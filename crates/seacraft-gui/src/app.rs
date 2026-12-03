@@ -1231,6 +1231,8 @@ pub struct App {
     materials_result: Option<seacraft_core::materials::Estimate>,
     materials_track: Track<seacraft_core::materials::Estimate>,
     loading_selected: usize,
+    /// The references a condition's rename took into a shared name ([`panels::HeldReferences`]).
+    loading_held: Option<panels::HeldReferences>,
     loading_result: Option<LoadingResult>,
     loading_track: Track<LoadingResult>,
     damage_selected: usize,
@@ -1623,6 +1625,7 @@ impl App {
             materials_result: None,
             materials_track: Track::default(),
             loading_selected: 0,
+            loading_held: None,
             loading_result: None,
             loading_track: Track::default(),
             damage_selected: 0,
@@ -1944,6 +1947,7 @@ impl App {
         self.hydro.track.reset();
         self.hydro.curves_track.reset();
         self.loading_selected = 0;
+        self.loading_held = None;
         self.loading_result = None;
         self.loading_track.reset();
         self.damage_selected = 0;
@@ -2266,6 +2270,7 @@ impl App {
                         panels::LoadingPanel {
                             project: &mut self.project,
                             selected: &mut self.loading_selected,
+                            held: &mut self.loading_held,
                             result: self.loading_result.as_ref(),
                             stale: loading_stale,
                             busy: loading_busy,
@@ -7173,6 +7178,7 @@ impl App {
         self.last_highlighted_tank = None;
         self.last_highlighted_compartment = None;
         self.loading_selected = 0;
+        self.loading_held = None;
         self.damage_selected = 0;
         self.perf_state.resistance = None;
         self.resistance_track.reset();
