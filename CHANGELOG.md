@@ -4,6 +4,16 @@ Versions follow [semantic versioning](https://semver.org/), with `0.x` meaning t
 
 ## Unreleased
 
+## 0.8.0 (2026-12-03)
+
+Floodable length and builder materials. SeaCraft now draws floodable length curves for spacing watertight
+bulkheads, in the window, the design report, on the command line, over MCP and over the control channel, and
+judges each compartment against the permissible length; the bulkheads drag along the plot. It also estimates what
+the hull is made of and what it weighs, and puts that weight into a loading condition. Neither is checked against
+a built hull or a published floodable length table yet. The Performance tab now shares one speed between
+resistance, waves and seakeeping and greys out the resistance curve where the method does not apply, and a large
+hull no longer freezes the window while it is refined.
+
 - Builder materials and weight. You can now estimate what the hull is made of and what it weighs from the desktop
   app (File ▸ Builder materials…), the command line (`seacraft materials`), MCP (`materials_estimate`), the control
   channel (`build.materials`, `loading.put_item`) and a new Materials section in the design report: the shell of
