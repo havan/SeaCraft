@@ -1130,6 +1130,37 @@ fn a_stale_plot_places_no_bulkhead() {
 }
 
 #[test]
+fn a_drag_is_cancelled_when_the_hull_moves_under_it() {
+    let (ctx, mut app, mut clock, xs) = two_bulkheads();
+    let mut state = app.floodable_state().clone();
+    state.auto_recalculate = false;
+    app.set_floodable_state(state);
+    let from = on_bulkhead(&app, xs[0]);
+    clock.drag_to(&ctx, &mut app, from, 40.0);
+    assert!(
+        app.floodable_state().drag.is_some(),
+        "the drag is under way"
+    );
+    // The control channel moves the hull mid-drag: the plot's bounds are now the old hull's.
+    let n = app.surface().unwrap().points.len();
+    let all: Vec<usize> = (0..n).collect();
+    app.move_points(&all, Vec3::new(20.0, 0.0, 0.0)).unwrap();
+    clock.frame(&ctx, &mut app, Vec::new());
+    assert!(app.floodable_shown().unwrap().1, "the plot is stale");
+    assert!(
+        app.floodable_state().drag.is_none(),
+        "the drag is cancelled"
+    );
+    clock.frame(
+        &ctx,
+        &mut app,
+        vec![press(from + egui::vec2(40.0, 0.0), false)],
+    );
+    clock.frame(&ctx, &mut app, Vec::new());
+    assert_eq!(bulkheads(&app), xs.to_vec(), "the release writes nothing");
+}
+
+#[test]
 fn add_places_a_bulkhead_on_the_hull_as_it_is_now() {
     let (ctx, mut app, mut clock) = stale(layout(|_| {}));
     let (min, max) = app.surface().unwrap().extents();

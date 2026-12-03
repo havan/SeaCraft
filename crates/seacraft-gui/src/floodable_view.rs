@@ -428,7 +428,8 @@ fn legend_entries(res: &FloodableResult, tr: Tr) -> Vec<(String, egui::Color32)>
 /// margin line, all against model x, with the bulkheads as verticals across both.
 ///
 /// A bulkhead drags along it (one edit on release, Escape cancels), a click selects one, Ctrl+click adds one
-/// and Delete removes the selected one; on a stale plot (`current` false) nothing is dragged or added. Returns where it was drawn, and the new bulkheads when they changed.
+/// and Delete removes the selected one; on a stale plot (`current` false) nothing is dragged or added, and a
+/// drag under way is cancelled. Returns where it was drawn, and the new bulkheads when they changed.
 fn draw_plot(
     ui: &mut egui::Ui,
     res: &FloodableResult,
@@ -663,7 +664,8 @@ fn draw_plot(
             }
         }
     }
-    if state.drag.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // Escape cancels a drag; so does the plot going stale under it (the hull moved, so its bounds are old).
+    if state.drag.is_some() && (!current || ui.input(|i| i.key_pressed(egui::Key::Escape))) {
         state.drag = None;
     }
     if let Some(d) = state.drag.as_mut() {
