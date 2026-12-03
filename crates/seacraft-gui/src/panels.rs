@@ -4694,6 +4694,12 @@ pub fn loading_tr(ui: &mut egui::Ui, panel: LoadingPanel<'_>, tr: Tr) -> Loading
                 case.loading_condition_name = None;
             }
         }
+        // The floodable layout floats the hull at its design draft instead, so the view can still compute.
+        if let Some(f) = panel.project.floodable.as_mut() {
+            if f.condition.as_deref() == Some(gone.as_str()) {
+                f.condition = None;
+            }
+        }
         if *panel.selected >= panel.project.loading_conditions.len() && *panel.selected > 0 {
             *panel.selected -= 1;
         }

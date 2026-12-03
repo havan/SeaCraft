@@ -483,6 +483,32 @@ fn typing_through_a_taken_name_ends_on_the_typed_one() {
 }
 
 #[test]
+fn deleting_the_layout_condition_floats_the_layout_at_the_design_draft() {
+    let (app, cond) = demo_with_a_spare();
+    let mut w = Window::new(app);
+    let middle = w.app.central_rect().center().x;
+    let delete = w.find(
+        |x| x.role == Role::Button && x.label == "Delete" && x.rect.center().x > middle,
+        "the loading dock's Delete",
+    );
+    w.click_at(delete.rect.center());
+    let p = w.app.project();
+    assert_eq!(p.loading_conditions.len(), 1, "the used condition is gone");
+    assert_eq!(
+        p.floodable.as_ref().unwrap().condition,
+        None,
+        "the layout does not name a condition the project no longer has"
+    );
+    assert_eq!(p.damage_cases[1].loading_condition_name, None);
+    assert!(p.floodable_case(None).is_ok());
+
+    // One undo brings the condition back, and the layout names it again.
+    w.app.undo();
+    w.frame(vec![]);
+    assert_eq!(used_condition(w.app.project()), [Some(cond.as_str()); 3]);
+}
+
+#[test]
 fn c13_renaming_a_compartment_follows_into_damage_cases() {
     let (mut app, _, comp) = demo_with_cases();
     app.set_show_damage(true);
