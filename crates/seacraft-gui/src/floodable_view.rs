@@ -439,7 +439,26 @@ fn draw_plot(
     tr: Tr,
 ) -> (PlotResponse, Option<Vec<f64>>) {
     let width = ui.available_width().max(200.0);
-    let height = (ui.available_height() * 0.62).clamp(180.0, 380.0);
+    let font = egui::FontId::proportional(theme::SMALL_SIZE);
+    // The legend above the curves, wrapped onto as many rows as it needs within the plot's width. Laid out
+    // before the plot is sized: the plot grows by the rows past the first, so the curves keep their room.
+    let galleys: Vec<_> = legend_entries(res, tr)
+        .into_iter()
+        .map(|(text, colour)| ui.painter().layout_no_wrap(text, font.clone(), colour))
+        .collect();
+    let sizes: Vec<egui::Vec2> = galleys.iter().map(|g| g.size()).collect();
+    let legend_at = egui::vec2(150.0, 3.0);
+    let rows = panels::legend_layout(
+        egui::Pos2::ZERO,
+        (width - 14.0 - legend_at.x).max(1.0),
+        &sizes,
+    );
+    // The curves start 16 points down, or under the legend's last row.
+    let legend_bottom = rows
+        .iter()
+        .map(|r| legend_at.y + r.bottom())
+        .fold(16.0, f32::max);
+    let height = (ui.available_height() * 0.62).clamp(180.0, 380.0) + (legend_bottom - 16.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     // A fixed id, so the drag survives the plot moving or resizing under it.
     let response = ui.interact(
@@ -448,29 +467,19 @@ fn draw_plot(
         egui::Sense::click_and_drag(),
     );
     let painter = ui.painter_at(rect);
-    let font = egui::FontId::proportional(theme::SMALL_SIZE);
-    // The legend above the curves, wrapped onto as many rows as it needs; the curves start under it.
-    let legend: Vec<egui::Shape> = {
-        let entries = legend_entries(res, tr);
-        let galleys: Vec<_> = entries
-            .into_iter()
-            .map(|(text, colour)| painter.layout_no_wrap(text, font.clone(), colour))
-            .collect();
-        let origin = rect.left_top() + egui::vec2(150.0, 3.0);
-        let sizes: Vec<egui::Vec2> = galleys.iter().map(|g| g.size()).collect();
-        let at = panels::legend_layout(origin, (rect.right() - 14.0 - origin.x).max(1.0), &sizes);
-        galleys
-            .into_iter()
-            .zip(at)
-            .map(|(g, r)| egui::Shape::galley(r.min, g, theme::PLOT_TEXT))
-            .collect()
-    };
-    let legend_bottom = legend
-        .iter()
-        .map(|sh| sh.visual_bounding_rect().bottom())
-        .fold(rect.top() + 16.0, f32::max);
+    let legend: Vec<egui::Shape> = galleys
+        .into_iter()
+        .zip(rows)
+        .map(|(g, r)| {
+            egui::Shape::galley(
+                rect.left_top() + legend_at + r.min.to_vec2(),
+                g,
+                theme::PLOT_TEXT,
+            )
+        })
+        .collect();
     let plot = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 52.0, legend_bottom + 6.0),
+        egui::pos2(rect.left() + 52.0, rect.top() + legend_bottom + 6.0),
         rect.max - egui::vec2(14.0, 30.0),
     );
     // The upper band holds the curves; the lower fifth the hull's profile and the margin line.

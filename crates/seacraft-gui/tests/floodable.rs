@@ -1250,6 +1250,28 @@ fn the_legend_wraps_inside_the_plot() {
 }
 
 #[test]
+fn a_long_legend_leaves_the_curves_their_room() {
+    let mus: Vec<f64> = (1..=60).map(|i| 0.01 * i as f64).collect();
+    let (ctx, mut app, _) = interactive(layout(|s| s.options.permeabilities = mus));
+    let out = wait_current(&ctx, &mut app);
+    let t = app.floodable_drawn().unwrap().to_screen;
+    let last = text_at(&out, "μ = 0.60").unwrap_or_else(|| panic!("{:?}", texts(&out)));
+    assert!(
+        last.bottom() <= t.top,
+        "{last:?} above the curves at {}",
+        t.top
+    );
+    // The smallest plot, 180 pt, under a one-row legend: 16 + 6 above the curves' band, 30 below the
+    // plot, and the profile's 30 + 8 under the band.
+    let smallest = 180.0 - 16.0 - 6.0 - 30.0 - 30.0 - 8.0;
+    assert!(
+        t.base - t.top >= smallest - 0.5,
+        "the curves' band is {} pt under 60 permeabilities, below the smallest plot's {smallest}",
+        t.base - t.top
+    );
+}
+
+#[test]
 fn the_export_errors_are_translated() {
     use seacraft_core::i18n::Key;
     let (_ctx, mut app, _clock) = stale(None);
