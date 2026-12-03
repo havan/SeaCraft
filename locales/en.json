@@ -852,7 +852,7 @@
   "loading.condition_default": "Condition 1",
   "loading.deadweight": "Deadweight items",
   "loading.density_colon": "Density (t/m³):",
-  "loading.duplicate_name": "Another condition has this name; rename it before saving.",
+  "loading.duplicate_name": "Another condition has this name; this one stays {name} until you choose another.",
   "loading.empty_conditions": "No conditions in project.",
   "loading.empty_tanks": "No tanks defined. Click '+ Add tank' to add a liquid tank.",
   "loading.empty_weights": "No deadweight items. Click '+ Add weight' to add cargo or equipment.",

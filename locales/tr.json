@@ -852,7 +852,7 @@
   "loading.condition_default": "Durum 1",
   "loading.deadweight": "Ölü ağırlık kalemleri",
   "loading.density_colon": "Yoğunluk (t/m³):",
-  "loading.duplicate_name": "Bu ada sahip başka bir durum var; kaydetmeden önce adını değiştirin.",
+  "loading.duplicate_name": "Bu ada sahip başka bir durum var; başka bir ad seçene kadar bu durumun adı {name} olarak kalır.",
   "loading.empty_conditions": "Projede yükleme durumu yok.",
   "loading.empty_tanks": "Tanımlı tank yok. Sıvı tankı eklemek için '+ Tank ekle' düğmesine tıklayın.",
   "loading.empty_weights": "Ölü ağırlık kalemi yok. Yük veya donanım eklemek için '+ Ağırlık ekle' düğmesine tıklayın.",

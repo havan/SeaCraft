@@ -415,6 +415,73 @@ fn a_rename_through_a_duplicate_name_keeps_its_own_references() {
     assert!(p.validate().is_ok(), "{:?}", p.validate());
 }
 
+/// The demo with cases, a second condition "Spare", and the floodable layout on the used condition.
+fn demo_with_a_spare() -> (App, String) {
+    let (mut app, cond, _) = demo_with_cases();
+    let mut spare = cond.clone();
+    spare.name = "Spare".into();
+    app.project_mut_for_test().loading_conditions.push(spare);
+    app.project_mut_for_test().floodable = Some(seacraft_core::floodable::FloodableSettings {
+        condition: Some(cond.name.clone()),
+        ..Default::default()
+    });
+    app.set_show_loading(true);
+    (app, cond.name)
+}
+
+/// The used condition's name and the names its references hold: the floodable layout, then the damage case.
+fn used_condition(p: &Project) -> [Option<&str>; 3] {
+    [
+        Some(p.loading_conditions[0].name.as_str()),
+        p.floodable.as_ref().unwrap().condition.as_deref(),
+        p.damage_cases[1].loading_condition_name.as_deref(),
+    ]
+}
+
+#[test]
+fn a_name_another_condition_has_stays_out_of_the_project() {
+    let (app, cond) = demo_with_a_spare();
+    let mut w = Window::new(app);
+    w.retype(&cond, "Arrival");
+    assert_eq!(w.app.undo_len(), 1);
+
+    // The field shows the taken name, but the project keeps the last unique one, references and all.
+    w.retype("Arrival", "Spare");
+    w.find(
+        |x| {
+            x.value == "Another condition has this name; this one stays Arrival until you choose another."
+        },
+        "the warning that names the kept name",
+    );
+    let p = w.app.project();
+    assert_eq!(used_condition(p), [Some("Arrival"); 3]);
+    assert_eq!(p.loading_conditions[1].name, "Spare");
+    assert!(p.validate().is_ok(), "{:?}", p.validate());
+    assert_eq!(w.app.undo_len(), 1, "a refused name is not an edit");
+
+    // Undo goes back to the name before Arrival, and the field follows the project.
+    w.app.undo();
+    w.frame(vec![]);
+    assert_eq!(used_condition(w.app.project()), [Some(cond.as_str()); 3]);
+    w.find(
+        |x| x.role == Role::TextInput && x.value == cond,
+        "the name field showing the restored name",
+    );
+}
+
+#[test]
+fn typing_through_a_taken_name_ends_on_the_typed_one() {
+    let (app, cond) = demo_with_a_spare();
+    let mut w = Window::new(app);
+    // On its way to "Spare 2" the field reads "Spare" for a frame; the project skips that name.
+    w.retype_char_by_char(&cond, "Spare 2");
+    let p = w.app.project();
+    assert_eq!(used_condition(p), [Some("Spare 2"); 3]);
+    assert_eq!(p.loading_conditions[1].name, "Spare");
+    assert!(p.validate().is_ok(), "{:?}", p.validate());
+    assert_eq!(w.app.undo_len(), 1, "one rename, one undo step");
+}
+
 #[test]
 fn c13_renaming_a_compartment_follows_into_damage_cases() {
     let (mut app, _, comp) = demo_with_cases();
