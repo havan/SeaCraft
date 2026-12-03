@@ -279,7 +279,7 @@ fn empty_curves_are_not_a_plot() {
     );
     assert!(!drawn(&out, "Permissible"), "no table: {:?}", texts(&out));
     // Nothing to export or copy: an empty plot or a table of unjudged rows would pass as a result.
-    let mut clock = Clock(20.0);
+    let mut clock = Clock::after(&ctx, 20.0);
     let out = clock.frame(&ctx, &mut app, Vec::new());
     let mut copied = Vec::new();
     for label in ["Export SVG…", "Copy CSV"] {
@@ -334,6 +334,14 @@ fn press(pos: egui::Pos2, pressed: bool) -> egui::Event {
 struct Clock(f64);
 
 impl Clock {
+    /// A clock at `start` s, or later if the context's time already passed it. Untimed frames advance egui's
+    /// time by 1/60 s each, so a slow setup (a loaded machine) can pass `start`; a clock behind it would run
+    /// time backwards, and egui then fades a closed window (About) in over the view for a few frames, where it
+    /// takes the next press.
+    fn after(ctx: &egui::Context, start: f64) -> Self {
+        Clock(ctx.input(|i| i.time).max(start))
+    }
+
     fn frame(
         &mut self,
         ctx: &egui::Context,
@@ -413,7 +421,7 @@ fn interactive(settings: Option<FloodableSettings>) -> (egui::Context, App, Cloc
     app.project_mut_for_test().floodable = settings;
     // Every job ended, so no result lands between finding a widget and clicking it (it could move). The
     // app debounces its recomputes on the wall clock (up to 300 ms), so idle must last longer than that.
-    let mut clock = Clock(10.0);
+    let mut clock = Clock::after(&ctx, 10.0);
     let mut since: Option<std::time::Instant> = None;
     for _ in 0..3000 {
         clock.frame(&ctx, &mut app, Vec::new());
