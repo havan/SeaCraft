@@ -4,6 +4,40 @@ Versions follow [semantic versioning](https://semver.org/), with `0.x` meaning t
 
 ## Unreleased
 
+- A hull from a table of offsets. You can now start a hull from a printed table of offsets in the desktop app
+  (File ▸ New ▸ From a table of offsets…, also on the start screen), on the command line (`seacraft import-offsets
+  table.csv -o hull.fef [--draft T] [--leave-out-problems]`), over MCP (`import_offsets`) and over the control
+  channel (`model.import_offsets`). An import is a starting point to fair from, not a finished hull: SeaCraft fits a
+  smooth symmetric half-model through the readings and reports how far it passes from each, station by station,
+  and that distance is the only claim it makes.
+  - The table is a CSV: a wide layout typed from a drawing (in a spreadsheet if you like), with waterlines,
+    buttocks, the sheer, full-length hard chines, stem and stern profiles, and units in metres, millimetres, feet or
+    feet-inches-eighths (`+` for a sixteenth); or the long layout `seacraft offsets --csv` writes, which now carries
+    the keel, the sheer at the deck edge and the two end stations. The Offsets view's *Copy CSV* and the new File ▸
+    Export ▸ Offsets table CSV… write the wide layout, ends included, so either imports as it is.
+  - The window's import is a dialog: what the fit cannot read, each ticked to leave out; the control points per
+    station and the drawing's draft; the fit's report and warnings; and a preview of the fitted hull, its sections
+    drawn over the table's readings, refitted in the background as you change them. *Import* installs what the
+    preview shows. The command line, MCP and the control channel leave out the same problems when asked
+    (`--leave-out-problems`, `leave_out_problems`) and list what they left out.
+  - What the fit cannot read: a reading that disagrees with the others by more than 2 % of the beam (10 mm at
+    least) or juts out of its section (a typing slip), a station with blank cells, a section in two pieces (a bulbous bow), chines that
+    meet. Each can be left out: the reading, or the station, with the hull drawn across it. Disagreements over
+    1 mm are warned about; a reading a little past the sheer (a waterline at the sheer height, rounded) is taken as
+    the sheer; tumblehome is fitted; an overhang station above every waterline is fitted from its keel and sheer.
+  - The draft. SeaCraft measures drafts from the lowest control point, and the fit pulls control points below the
+    table's keel where the keel line bends (87 mm on the kayık, 3.6 m under the container ship's smoothed-over
+    bulb). A draft given with the import is converted so the waterline lands where the drawing puts it; the
+    report gives the offset (`keel_below_table_m`), and the window's status says what to add to a draft set later
+    in the Hydrostatics tab.
+  - What reads back, from SeaCraft's own tables (`docs/oracles.md` §56, frozen output): the demo's half model
+    within 0.155 % of its volume at 24 stations, 12 waterlines and 6 buttocks, and 0.471 % at the defaults (21, 6,
+    4); the kayık within 0.743 % at the converted draft; the container ship within 0.893 % with its bulb tip left
+    out (worst reading 103 mm). Of the other examples, the yacht's fin keel comes back within 179 mm and the
+    skiff, whose exported table has no chines, comes back round-bilged.
+  - Not supported yet: chines that end partway, chines in SeaCraft's CSV export, a raked transom (a transom is one
+    station), a keel, skeg or bulb below the canoe body (smoothed over or left out).
+
 ## 0.8.0 (2026-12-03)
 
 Floodable length and builder materials. SeaCraft now draws floodable length curves for spacing watertight

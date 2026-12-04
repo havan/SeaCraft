@@ -15,7 +15,7 @@ use seacraft_core::{
     lackenby, linesplan, loading,
     math::Vec3,
     mesh::Surface,
-    michell, offsets,
+    michell, offsets, offsets_fit, offsets_import,
     parametric::{self, HullKind, HullSpec},
     planing, project, raster, resistance, table, topology, transform, trimopt,
 };
@@ -49,6 +49,8 @@ enum Command {
     Example(ExampleArgs),
     /// Generate a parametric hull control net from principal dimensions
     Generate(GenerateArgs),
+    /// Fit a hull to a table of offsets (CSV, long or wide)
+    ImportOffsets(ImportOffsetsArgs),
     /// Summarise a model
     Info(InfoArgs),
     /// Hydrostatics for one floating condition
@@ -252,6 +254,33 @@ struct GenerateArgs {
     #[arg(short, long, default_value = "generated.fef")]
     output: PathBuf,
     /// Emit the generation report as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct ImportOffsetsArgs {
+    /// Table of offsets: the long CSV `seacraft offsets --csv` writes, or the wide layout typed
+    /// from a printed table (a row per station; `wl:<height>`, `bt:<offset>`, `ch<n>:y`/`ch<n>:z`
+    /// columns)
+    table: PathBuf,
+    /// Output .fef path
+    #[arg(short, long, default_value = "imported.fef")]
+    output: PathBuf,
+    /// Control points per station, keel to sheer (at most 64)
+    #[arg(long, default_value_t = 16)]
+    rows: usize,
+    /// Design draft in metres, measured from the table's keel as on the drawing; saved in the model
+    /// converted to SeaCraft's datum, the lowest control point
+    #[arg(long)]
+    draft: Option<f64>,
+    /// Leave out what the fit refuses (a reading typed wrong, a station it cannot read, such as
+    /// one through a bulbous bow) and list it, instead of refusing the table
+    #[arg(long)]
+    leave_out_problems: bool,
+    #[command(flatten)]
+    subdiv: SubdivArgsCli,
+    /// Emit the fit report as JSON
     #[arg(long)]
     json: bool,
 }
@@ -1802,6 +1831,7 @@ fn run() -> Result<()> {
         Command::Demo(a) => cmd_demo(a, tr),
         Command::Example(a) => cmd_example(a, tr),
         Command::Generate(a) => cmd_generate(a, tr),
+        Command::ImportOffsets(a) => cmd_import_offsets(a, tr),
         Command::Info(a) => cmd_info(a, tr),
         Command::Hydro(a) => cmd_hydro(a, tr),
         Command::Export(a) => cmd_export(a, tr),
@@ -1946,6 +1976,122 @@ fn write_example(kind: seacraft_core::examples::Example, out: &Path, tr: Tr) -> 
             ]
         )
     );
+    Ok(())
+}
+
+fn cmd_import_offsets(a: ImportOffsetsArgs, tr: Tr) -> Result<()> {
+    let text = std::fs::read_to_string(&a.table)
+        .with_context(|| format!("cannot read {}", a.table.display()))?;
+    let table =
+        offsets_import::parse(&text).map_err(|e| anyhow::anyhow!("{}: {e}", a.table.display()))?;
+    let opts = offsets_fit::FitOptions {
+        rows: a.rows,
+        subdivision: SubdivisionOptions {
+            level: a.subdiv.level,
+            mode: a.subdiv.mode.into(),
+        },
+        ..offsets_fit::FitOptions::default()
+    };
+    if let Some(d) = a.draft {
+        if !(d.is_finite() && d > 0.0) {
+            anyhow::bail!("{}", tr.s(Key::CliImportOffsetsBadDraft));
+        }
+    }
+    let (table, left_out) = if a.leave_out_problems {
+        offsets_fit::resolve(&table, &opts).map_err(anyhow::Error::msg)?
+    } else {
+        (table, Vec::new())
+    };
+    let (mut surface, report) = match offsets_fit::fit(&table, &opts) {
+        Ok(fitted) => fitted,
+        Err(e) => {
+            // Name the switch when leaving out would get past the refusal.
+            if let Some(found) = offsets_fit::leaving_out_reads(&table, &opts) {
+                anyhow::bail!(
+                    "{e}\n{}",
+                    tr.fmt(
+                        Key::CliImportOffsetsLeaveOutHint,
+                        &[("count", &found.to_string())]
+                    )
+                );
+            }
+            anyhow::bail!("{e}");
+        }
+    };
+    for issue in &left_out {
+        eprintln!(
+            "{}",
+            tr.fmt(
+                Key::CliImportOffsetsLeftOut,
+                &[
+                    ("what", &issue.leave_out.describe(tr)),
+                    ("why", &issue.message)
+                ]
+            )
+        );
+    }
+    if let Some(draft) = a.draft {
+        surface.settings.draft = report.draft_on_net(draft).map_err(anyhow::Error::msg)?;
+    }
+    seacraft_core::io::write_atomic(&a.output, fef::write(&surface))
+        .with_context(|| format!("cannot write {}", a.output.display()))?;
+    let path = a.output.display().to_string();
+
+    if a.json {
+        let mut v = serde_json::to_value(&report)?;
+        v["output"] = serde_json::Value::String(path.clone());
+        v["left_out"] = serde_json::to_value(&left_out)?;
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        eprintln!("{}", tr.fmt(Key::CliCommonWrote, &[("path", &path)]));
+        if a.draft.is_none() {
+            eprintln!("{}", tr.s(Key::CliImportOffsetsNoDraft));
+        }
+        return Ok(());
+    }
+    println!(
+        "{}",
+        tr.fmt(
+            Key::CliImportOffsetsHeading,
+            &[
+                ("stations", &table.stations.len().to_string()),
+                ("path", &path)
+            ]
+        )
+    );
+    println!("{}", tr.s(Key::CliImportOffsetsCols));
+    for st in &report.stations {
+        if st.points == 0 {
+            println!("  {:>10.3}  {:>8}  {:>11}  {:>11}", st.x, "-", "-", "-");
+        } else {
+            println!(
+                "  {:>10.3}  {:>8}  {:>11.2}  {:>11.2}",
+                st.x,
+                st.points,
+                st.worst_m * 1000.0,
+                st.mean_m * 1000.0
+            );
+        }
+    }
+    println!(
+        "{}",
+        tr.fmt(
+            Key::CliImportOffsetsSummary,
+            &[
+                ("worst", &format!("{:.2}", report.worst_m * 1000.0)),
+                ("mean", &format!("{:.2}", report.mean_m * 1000.0)),
+                ("passes", &report.passes.to_string()),
+            ]
+        )
+    );
+    for w in &report.warnings {
+        eprintln!(
+            "{}",
+            tr.fmt(Key::CliCommonWarning, &[("message", &w.message(tr))])
+        );
+    }
+    if a.draft.is_none() {
+        eprintln!("{}", tr.s(Key::CliImportOffsetsNoDraft));
+    }
     Ok(())
 }
 
@@ -2813,21 +2959,9 @@ fn cmd_offsets(a: OffsetsArgs, tr: Tr) -> Result<()> {
         written(tr.fmt(Key::CliCommonWrote, &[("path", &path_str)]));
     }
     if let Some(path) = &a.csv {
-        // Long format: one row per (station, waterline, buttock) reading would
-        // be three tables; keep it to two blocks with a type column.
-        let mut text = String::from("kind,station_x,ordinate,value\n");
-        for st in &table.stations {
-            for (i, wl) in table.waterlines_m.iter().enumerate() {
-                if let Some(y) = st.waterline_half_breadths[i] {
-                    text.push_str(&format!("half_breadth,{:.4},{:.4},{:.6}\n", st.x, wl, y));
-                }
-            }
-            for (i, b) in table.buttocks_m.iter().enumerate() {
-                if let Some(z) = st.buttock_heights[i] {
-                    text.push_str(&format!("buttock_height,{:.4},{:.4},{:.6}\n", st.x, b, z));
-                }
-            }
-        }
+        // Long format, with the keel, sheer and end stations `import-offsets` needs to read it back.
+        let ends = offsets::end_stations(&hull, &waterlines, &buttocks);
+        let text = offsets::csv_long(&table, &ends);
         seacraft_core::io::write_atomic(path, text)
             .with_context(|| format!("cannot write {}", path.display()))?;
         written(format!(
@@ -2836,7 +2970,7 @@ fn cmd_offsets(a: OffsetsArgs, tr: Tr) -> Result<()> {
                 Key::CliCommonWrote,
                 &[("path", &path.display().to_string())]
             ),
-            table.stations.len(),
+            offsets::written_stations(&table, &ends).len(),
             table.waterlines_m.len()
         ));
     }

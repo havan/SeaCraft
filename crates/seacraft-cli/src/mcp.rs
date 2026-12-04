@@ -840,6 +840,7 @@ impl McpServer {
             "hull_info" => Ok(self.hull_info()),
             "load_hull" => self.load_hull(a),
             "generate_hull" => self.generate_hull(a),
+            "import_offsets" => self.import_offsets(a),
             "example" => self.load_example(a),
             "save_hull" => self.save_hull(a),
             "project_get" => self.project_get(a),
@@ -1029,6 +1030,73 @@ impl McpServer {
             );
         }
         Ok(info)
+    }
+
+    fn import_offsets(&mut self, a: &Map<String, Value>) -> Result<Value, String> {
+        let csv = match (str_arg(a, "csv"), str_arg(a, "path")) {
+            (Some(csv), _) if !csv.trim().is_empty() => csv.to_string(),
+            (_, Some(path)) if !path.trim().is_empty() => {
+                std::fs::read_to_string(path).map_err(|e| format!("import_offsets: {path}: {e}"))?
+            }
+            _ => return Err("import_offsets: give `csv` (the table's text) or `path`".into()),
+        };
+        let table = seacraft_core::offsets_import::parse(&csv)
+            .map_err(|e| format!("import_offsets: {e}"))?;
+        let mut opts = seacraft_core::offsets_fit::FitOptions {
+            subdivision: self.opts.subdivision,
+            ..Default::default()
+        };
+        match a.get("rows") {
+            None | Some(Value::Null) => {}
+            Some(v) => {
+                opts.rows =
+                    whole_number(v).ok_or("import_offsets: `rows` must be a whole number")?;
+            }
+        }
+        let draft = opt_number(a, "draft").map_err(|e| format!("import_offsets: {e}"))?;
+        if draft.is_some_and(|d| d <= 0.0) {
+            return Err("import_offsets: `draft` must be a positive length in metres".into());
+        }
+        let leave = opt_bool(a, "leave_out_problems")
+            .map_err(|e| format!("import_offsets: {e}"))?
+            .unwrap_or(false);
+        let (table, left_out) = if leave {
+            seacraft_core::offsets_fit::resolve(&table, &opts)
+                .map_err(|e| format!("import_offsets: {e}"))?
+        } else {
+            (table, Vec::new())
+        };
+        let (mut surface, report) =
+            seacraft_core::offsets_fit::fit(&table, &opts).map_err(|e| {
+                if let Some(found) = seacraft_core::offsets_fit::leaving_out_reads(&table, &opts) {
+                    format!(
+                        "import_offsets: {e} (`leave_out_problems: true` leaves out what the fit refuses, {found} stations' worth, and fits the rest)"
+                    )
+                } else {
+                    format!("import_offsets: {e}")
+                }
+            })?;
+        if let Some(draft) = draft {
+            surface.settings.draft = report
+                .draft_on_net(draft)
+                .map_err(|e| format!("import_offsets: {e}"))?;
+        }
+        self.surface = surface;
+        self.opts =
+            HydroOptions::from_surface(&self.surface, seascape_subdiv(self.opts.subdivision.level));
+        self.source = None;
+        self.project = seacraft_core::project::Project::default();
+        self.project_error = None;
+        self.adopt_project_kg();
+
+        let mut out = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("points".into(), json!(self.surface.points.len()));
+            obj.insert("faces".into(), json!(self.surface.faces.len()));
+            obj.insert("layers".into(), json!(self.surface.layers.len()));
+            obj.insert("left_out".into(), json!(left_out));
+        }
+        Ok(out)
     }
 
     fn generate_hull(&mut self, a: &Map<String, Value>) -> Result<Value, String> {
@@ -3324,6 +3392,32 @@ pub fn tool_definitions() -> Vec<Value> {
             Effect::Replaces,
         ),
         tool(
+            "import_offsets",
+            "Fit a hull to a table of offsets",
+            "Replace the model with a symmetric half-model fitted to a table of offsets: the long CSV \
+             `seacraft offsets --csv` writes (`kind,station_x,ordinate,value`), or the wide layout typed from a \
+             printed table (optional `baseline,<height>` and `units,<m|mm|ft|ft-in-8>` rows, then a header \
+             `station_x,keel,sheer,sheer_hb,wl:<height>,...,bt:<offset>,...,ch<n>:y,ch<n>:z` and a row per \
+             station; `stem` and `stern` rows give the end profiles; `-` or empty means not reached). Give the \
+             table's text as `csv` or a file `path`. Hard chines must run the whole length. A station the fit \
+             cannot read (a slip, a bulbous bow's two-piece section) refuses the table, unless \
+             `leave_out_problems` is true: then the reading or station is left out and listed in `left_out`. \
+             Returns the fit report: per station the worst and mean distance (m) from each reading to the \
+             fitted refined section, overall `worst_m` and `mean_m`, warnings and `left_out`. The hull is \
+             within that distance of the table, nothing more is checked; an import is a start to fair from.",
+            obj(
+                json!({
+                    "csv": {"type": "string", "description": "The table's text (CSV, long or wide layout)"},
+                    "path": {"type": "string", "description": "A CSV file holding the table (when `csv` is not given)"},
+                    "rows": integer("Control points per station, keel to sheer (default 16, at most 64)"),
+                    "draft": number("Design draft in metres, measured from the table's keel as on the drawing; saved converted to SeaCraft's datum, the lowest control point (the reply's keel_below_table_m)"),
+                    "leave_out_problems": {"type": "boolean", "description": "Leave out the readings or stations the fit refuses, listed in `left_out`, instead of refusing the table (default false)"},
+                }),
+                &[],
+            ),
+            Effect::Replaces,
+        ),
+        tool(
             "example",
             "Load an example hull",
             "Replace the model and the project with a ready-made example hull and its design sidecar: the \
@@ -4124,12 +4218,12 @@ pub fn tool_definitions() -> Vec<Value> {
             "batch",
             "Run several tool calls, restoring the model on error",
             "Run tool calls in order, stopping at the first error, which restores the model (connected to the GUI, \
-             not past a load_hull, generate_hull or example in the batch) but not files already written. Each step \
+             not past a load_hull, generate_hull, example or import_offsets in the batch) but not files already written. Each step \
              is {name, arguments}. On an error the session's model is restored to what it was before the batch, \
              headless or connected to the GUI, but files written by earlier steps stay on disk, and so may a file \
              the failing step wrote before it failed (a hull saved before its sidecar): a design report, an \
              unfolded plate or a wave image is not removed. Connected to the GUI, a tool that replaces the whole \
-             model (load_hull, generate_hull, example) starts a fresh history there, so the model from before it \
+             model (load_hull, generate_hull, example, import_offsets) starts a fresh history there, so the model from before it \
              is not restored. A failure with `restore_error` means the rollback could not be confirmed (the GUI \
              refused it, or its reply was lost). Connected, hull_info shows no geometry to check that by, so before \
              a batch that matters save the model with save_hull, and after such a failure load it again instead of \
@@ -4452,6 +4546,7 @@ impl Remote {
                 None => Err("load_hull: give `path` or `demo: true`".to_string()),
             },
             "generate_hull" => self.request("model.generate", Value::Object(a.clone())),
+            "import_offsets" => self.request("model.import_offsets", Value::Object(a.clone())),
             "example" => match str_arg(a, "name") {
                 Some(name) => self.request("model.example", json!({"name": name})),
                 None => Err("example: give `name`".to_string()),
@@ -5105,6 +5200,7 @@ mod tests {
                 "hull_info",
                 "load_hull",
                 "generate_hull",
+                "import_offsets",
                 "example",
                 "save_hull",
                 "project_get",
@@ -6120,6 +6216,70 @@ mod tests {
             "optimize_hull",
             json!({"speed_kn": 8.0, "vars": ["wibble"]}),
         );
+    }
+
+    /// `import_offsets` replaces the session model with a hull fitted to the table.
+    #[test]
+    fn import_offsets_then_hydro_works() {
+        let mut s = McpServer::new();
+        let csv = "station_x,keel,sheer,sheer_hb,wl:0.25,wl:0.5,wl:0.75
+0,0,1,0.5,0.4,0.48,0.5
+1,0,1,0.5,0.4,0.48,0.5
+2,0,1,0.5,0.4,0.48,0.5
+";
+        let r = ok(
+            &mut s,
+            1,
+            "import_offsets",
+            json!({"csv": csv, "draft": 0.5}),
+        );
+        assert!(r["worst_m"].as_f64().is_some(), "{r}");
+        assert!(r["points"].as_u64().unwrap_or(0) > 0, "{r}");
+        let h = ok(&mut s, 2, "hydro_compute", json!({}));
+        assert!(h["volume_m3"].as_f64().unwrap_or(0.0) > 0.5, "{h}");
+    }
+
+    /// `leave_out_problems` gets past a slip and lists it in `left_out`; wrong types and a negative
+    /// draft are errors, not ignored.
+    #[test]
+    fn import_offsets_leaves_out_problems_and_checks_its_arguments() {
+        let mut s = McpServer::new();
+        let csv = "station_x,keel,sheer,sheer_hb,wl:0.25,wl:0.5,wl:0.75
+0,0,1,0.5,0.4,0.48,0.5
+1,0,1,0.5,0.4,0.1,0.5
+2,0,1,0.5,0.4,0.48,0.5
+3,0,1,0.5,0.4,0.48,0.5
+";
+        fails(&mut s, 1, "import_offsets", json!({"csv": csv}));
+        let r = ok(
+            &mut s,
+            2,
+            "import_offsets",
+            json!({"csv": csv, "leave_out_problems": true}),
+        );
+        assert_eq!(
+            r["left_out"][0]["leave_out"]["kind"],
+            json!("reading"),
+            "{r}"
+        );
+        for bad in [
+            json!({"csv": csv, "rows": "8"}),
+            json!({"csv": csv, "draft": "0.5"}),
+            json!({"csv": csv, "draft": -1.0}),
+            json!({"csv": csv, "leave_out_problems": "yes"}),
+        ] {
+            // The schema refuses a wrong type as a protocol error; the tool, a bad value.
+            let r = request(
+                &mut s,
+                3,
+                "tools/call",
+                json!({"name": "import_offsets", "arguments": bad}),
+            );
+            assert!(
+                r.get("error").is_some() || r["result"]["isError"] == json!(true),
+                "{bad}: {r}"
+            );
+        }
     }
 
     #[test]

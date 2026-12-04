@@ -71,6 +71,8 @@ pub mod netlines;
 /// Moving control points: one rule for the window and the agents.
 pub mod netmove;
 pub mod offsets;
+pub mod offsets_fit;
+pub mod offsets_import;
 pub mod optimize;
 pub mod panel_choices;
 pub mod panel_dims;

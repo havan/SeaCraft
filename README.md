@@ -335,6 +335,17 @@ at stations x waterlines and buttock heights at stations x buttocks — as a
 terminal table, long-format CSV, JSON or a standalone HTML page
 (`seacraft offsets`). A cell the section cannot reach is empty (`-`), not zero.
 
+`seacraft import-offsets` goes the other way (also File ▸ New ▸ From a table of offsets…, MCP
+`import_offsets`, app method `model.import_offsets`): it reads a table of offsets as CSV, either the long layout
+`seacraft offsets --csv` writes or a wide one typed from a printed drawing (waterlines, buttocks, sheer,
+full-length hard chines, stem and stern profiles, in m, mm, ft or ft-in-8), and fits a symmetric half-model to it
+(`offsets_import.rs`, `offsets_fit.rs`). It reports how far each reading is from the fitted hull, which is all it
+claims, and an import is a starting point to fair from. A reading or station it cannot read (a typing slip, a
+bulbous bow's two-piece section) refuses the table, unless `--leave-out-problems` leaves it out and lists it; the
+window's import dialog shows each problem ticked to leave out, with a preview of the fitted hull over the
+readings. Drafts are measured from the lowest control point, which the fit may pull below the table's keel:
+`--draft` is converted, and the report's `keel_below_table_m` says what to add to a draft set later.
+
 `optimize` closes the design loop (`seacraft optimize hull.fef --speed 8 -o better.fef`,
 MCP tool `optimize_hull`, app method `model.optimize`): a dependency-free
 Nelder–Mead search (`optimize.rs`) over up to three shape variables — a change in
@@ -723,6 +734,7 @@ seacraft bonjean   hull.fef [--stations N] [--drafts T1,T2,...] [--draft-steps N
                               [--csv out.csv] [--svg bonjean.svg] [--json]
 seacraft offsets   hull.fef [--stations N] [--waterlines h1,h2,...] [--buttocks y1,y2,...]
                               [--csv out.csv] [--html offsets.html] [--pdf offsets.pdf [--imperial]] [--json]
+seacraft import-offsets table.csv [-o imported.fef] [--rows 16] [--draft T] [--leave-out-problems] [--level N] [--mode loop|cc] [--json]
 seacraft templates hull.fef -o moulds.pdf|.svg|.dxf [--stations N | --spacing M | --at x1,x2,...]
                               [--skin-mm MM] [--half] [--strongback Z] [--waterlines h1,h2,...]
                               [--profile] [--transom X,RAKE] [--paper a4|a3|letter|WxH] [--single-page]

@@ -174,9 +174,16 @@ source that survey named is a lead, not an oracle, until someone has read it (`d
 Starting a hull from a drawing or a printed table of offsets is what amateur builders ask for most. It also opens
 the published hulls in Possible later work, which need an example fitted to printed lines.
 
-- [ ] Import a table of offsets (CSV: half-breadths at stations and waterlines, with the sheer and keel profile) and
+- [x] Import a table of offsets (CSV: half-breadths at stations and waterlines, with the sheer and keel profile) and
   fit a control net to it. Offsets written by `seacraft offsets` and read back give the same numbers within a
-  stated tolerance.
+  stated tolerance. Landed with buttocks, full-length hard chines, stem and stern profiles and printed units, in the
+  window, the CLI, MCP and the control channel; the demo's offsets read back float within 0.155 % of its volume
+  at 24 stations, 12 waterlines and 6 buttocks, and 0.471 % at the defaults (`docs/oracles.md` §56). Chines that end partway, raked transoms and appendages remain. Drafts are measured
+  from the lowest control point, which a fitted net pulls below the drawn keel (87 mm on the kayık); measuring
+  them from the refined keel instead would remove the correction the import now states. The window's import is a
+  dialog with a preview, the problems the fit cannot read (left out when ticked) and the draft. Still to come:
+  chines in SeaCraft's own CSV export (a hard-chine hull read back from it comes back round), and a smoother
+  remedy for a bulb than leaving its tip out.
 - [ ] Background images in the Profile, Plan and Body views, each calibrated by two points of known position, with
   opacity, saved in the project.
 - [ ] The same on the command line, over the control channel and over MCP.

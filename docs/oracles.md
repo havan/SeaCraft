@@ -2228,3 +2228,83 @@ within 0.5 %.
 Not published: recorded from SeaCraft on 2026-11-26 to catch a change. The curve's shape (least near the aft end,
 highest amidships, a second low near the forward quarter) agrees with Gillmer & Johnson's remark (glossary, p. 304)
 that the floodable length "is usually greatest amidships and least near the quarter length".
+
+---
+
+## 56. Offsets Fit: Wigley from Its Equation
+
+### Formula
+A table of offsets written from the Wigley hull's equation (§44: $y = \frac{B}{2}(1-\xi^2)(1-\zeta^2)$ below
+$T$, wall-sided above it; $L = 10$, $B = 1$, $T = 0.625$, $D = 1$ m), read by `offsets_fit::fit` (16 rows, level 3
+Loop), must give back the closed forms at $T$: $\nabla = \frac{4}{9} L B T = 2.7778$ m³, $C_B = 4/9$,
+$BWL = B$, $LWL = L$. The table is written by the test from the equation, never from SeaCraft geometry.
+
+### Tests
+`crates/seacraft-core/tests/offsets_fit.rs`:
+
+- `wigley_from_its_equation_with_closed_ends`: 21 stations at $x = 0, 0.5, \dots, 10$ (the ends have no breadth),
+  waterlines every 0.0625 m to $D$. Measured 2026-12-04: $\nabla = 2.77680$ m³ (−0.035 %), $C_B = 0.44434$,
+  $BWL = 0.99988$ m, $LWL = 10.000$ m. Asserted: $\nabla$ within 0.1 %, $C_B$ within $5 \times 10^{-4}$, $BWL$ and
+  $LWL$ within 0.05 %.
+- `wigley_from_its_equation_with_end_profiles`: stations $x = 0.5 \dots 9.5$ and vertical stem and stern profiles
+  at $x = 10$ and $0$. Measured: $\nabla$ −0.033 %, same tolerances.
+- `report_says_how_far_the_table_is`: the fit's own report for the first case: worst distance from a reading to
+  the fitted section 0.35 mm (asserted below 1 mm), mean 0.05 mm, 4 correction passes, last vertex gap
+  $5.9 \times 10^{-5}$ m (asserted below $10^{-4}$).
+
+- `v_bottom_prism_with_transoms`: a 4 m prism, keel $(0, 0)$, chine $(0.5, 0.2)$, sheer $(0.6, 0.6)$, closed by
+  transoms. Volume to $T = 0.4$ by hand: $2 \cdot 4 \cdot (\int_0^{0.2} 2.5z\,dz + \int_{0.2}^{0.4} (0.5 +
+  0.25(z - 0.2))\,dz) = 2 \cdot 4 \cdot 0.155 = 1.24$ m³. Measured 1.24000 m³, worst reading 0.00 mm; asserted
+  within 0.1 % and 0.1 mm, every chine edge creased. Without the chine crease the volume is 1.24212 m³ and the test
+  fails.
+- `tumblehome_is_fitted_in_order`: an elliptic section $y = \sqrt{1 - ((z - 0.5)/0.5)^2}$, 1 m wide at $z = 0.5$
+  and 0.6 m at its sheer ($z = 0.9$), on a 4 m prism with transoms; waterlines every 0.05 m and buttocks at 0.1 to
+  0.4 m for the round bottom. Midship area to $T = 0.5$ by hand, half the ellipse: $\pi \cdot 1 \cdot 0.5 / 2 =
+  0.7854$ m². Measured 0.78504 m² (−0.05 %), worst reading 0.67 mm; asserted within 0.5 % and 2 mm. Sorting the
+  readings as seen from high above the section, as first written, folded the net back from the sheer to the beam
+  (worst reading 49 mm); they are now sorted as seen from the height of the widest reading.
+- `flat_bottom_skiff_with_a_stem_profile`: a flat bottom with rocker, the chine at the bottom's height, straight
+  flared sides and a raked stem profile. Measured worst reading 0.32 mm (asserted below 1 mm); the chine's 8 edges
+  and the transom's 15 are the only creases between faces.
+
+- `demo_round_trip_through_csv`: the demo hull's table (24 stations, 12 waterlines, 6 buttocks, and the two end
+  stations 1 mm inside the hull) written by `offsets::csv_long`, read back and fitted. Measured: worst reading
+  3.15 mm from the fitted section (asserted below 6 mm), mean 0.41 mm, volume at the design draft 0.62 m
+  0.155 % below the demo's (asserted within 0.3 %). Frozen SeaCraft output: it catches a change in the export,
+  the reader or the fit, and proves nothing about either hull against a drawing.
+- `kayik_round_trip_converts_the_draft_to_the_net_keel`: the decked kayık example's table (24 stations, 12
+  waterlines, 6 buttocks, end stations), read back. Its keel rises steeply into the stem and stern, and the
+  correction pulls the net's lowest control point 87.1 mm below the table's keel to bring the refined keel down onto
+  it; SeaCraft measures drafts from the lowest control point, so the fit reports that offset and converts a draft
+  read off the drawing. Measured: worst reading 22.4 mm, volume at the converted design draft 0.743 % below the
+  example's (asserted within 1.5 %; −26 % without the conversion). Frozen SeaCraft output, like the demo's round
+  trip. Written before the export took the sheer at the deck edge, the trawler's table put its sheer at the deck's
+  crown and read back 165 mm out; it now reads back within 28 mm and 0.19 % of its volume, though its skeg and
+  raked transom are outside what the fit supports, so it has no test.
+- `a_table_rounded_to_an_eighth_of_an_inch_is_fitted_with_a_warning`: the demo's table (20 stations, 10
+  waterlines, 5 buttocks) with every reading rounded to 3.175 mm, as a printed table read off a drawing is. Its
+  waterline at 0.166 m at $x = 6.3$ then reads 5.5 mm inside where the buttocks put the bilge (2.0 mm when rounded to
+  1 mm instead): drawing precision, not a slip, so the fit goes ahead and reports it. Measured: one disagreement
+  warning, worst reading 6.51 mm (asserted: every disagreement between 1 and 10 mm, worst below 7 mm). A limit of
+  1 mm, as first written, refuses this table; the limit is now 2 % of the beam with a 10 mm floor, and
+  `fit_refuses_offsets_that_disagree` (0.1 m typed for about 0.3 m) is still refused.
+- `the_container_ship_fits_without_its_bulb_stations`: the container example's default table (21 stations, 6
+  waterlines, 4 buttocks, end stations) is refused at its forward end station, where the bulb's tip makes the
+  section two pieces; `resolve` leaves out that one waterline reading (half-breadth 1 mm at 12.67 m) and the rest
+  fits. Measured: worst reading 103 mm, mean 9.5 mm, volume at the converted design draft 0.893 % below the
+  example's (asserted: worst below 150 mm, volume within 1.5 %). Frozen SeaCraft output; the bulb itself is
+  smoothed over, which the dialog's preview shows.
+- `demo_default_table_round_trip`: the demo's table at the defaults `seacraft offsets` and the Offsets view use
+  (21 stations, 6 waterlines, 4 buttocks, end stations), read back from the long CSV and from the wide one the
+  view copies. Its top waterline is the sheer height, written to 4 decimals, so it lies 0.03 mm above the sheer;
+  the fit refused it as a section turning back on itself until a reading within the slip limit of the sheer was
+  taken as the sheer (`a_reading_just_past_the_sheer_is_the_sheer`: 0.5 mm silently, 4 mm with a warning, 50 mm
+  refused). Measured, both layouts alike: worst reading 5.0 mm, volume at 0.62 m 0.471 % below the demo's
+  (asserted: worst below 6 mm, volume within 0.5 %). Frozen SeaCraft output, like the demo's round trip.
+
+With the correction passes turned off (`max_passes = 0`) the volume is 1.09 % low and the first three tests fail;
+§44's example records the same inward pull (1.2 % low without its row scales).
+
+### Provenance
+The closed forms of §44 (Kajitani et al., 1983, as read there); the measured values are SeaCraft output recorded
+on 2026-12-04.

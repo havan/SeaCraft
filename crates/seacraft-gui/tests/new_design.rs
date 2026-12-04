@@ -140,18 +140,31 @@ fn created() -> (App, egui::Context) {
 fn with_no_model_the_start_card_is_shown() {
     let (mut app, ctx) = empty();
     let rects = app.start_rects().expect("the start card is drawn");
-    for r in [rects.new_design, rects.open, rects.demo] {
+    for r in [rects.new_design, rects.offsets, rects.open, rects.demo] {
         assert!(r.is_positive(), "{r:?}");
     }
     assert!(app.surface().is_none());
     let out = frame(&ctx, &mut app, Vec::new());
     let painted: Vec<String> = texts(&out).into_iter().map(|(t, _)| t).collect();
-    for want in ["New design…", "Open…", "Open demo hull"] {
+    for want in [
+        "New design…",
+        "From a table of offsets…",
+        "Open…",
+        "Open demo hull",
+    ] {
         assert!(painted.iter().any(|t| t == want), "{want} in {painted:?}");
     }
     // Its first button opens the dialog.
     click(&ctx, &mut app, rects.new_design.center());
     assert!(app.new_design_open());
+
+    // The import's button asks for the table, as File ▸ New ▸ From a table of offsets… does.
+    let (mut app, ctx) = empty();
+    let rects = app.start_rects().unwrap();
+    click(&ctx, &mut app, rects.offsets.center());
+    frame(&ctx, &mut app, Vec::new());
+    frame(&ctx, &mut app, Vec::new());
+    assert!(app.dialog_open(), "the import asks for a file");
 
     // `--open FILE` skips the card.
     let mut opened = App::headless_for_test(Some(&demo_path()));

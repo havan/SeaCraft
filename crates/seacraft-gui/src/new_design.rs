@@ -73,6 +73,8 @@ pub enum StartAction {
     NewDesign,
     /// The New design dialog, on *Example*.
     Example,
+    /// File ▸ New ▸ From a table of offsets….
+    Offsets,
     Open,
     Demo,
     /// The recent file at this index of the list the card was given.
@@ -84,6 +86,7 @@ pub enum StartAction {
 pub struct StartRects {
     pub new_design: egui::Rect,
     pub example: egui::Rect,
+    pub offsets: egui::Rect,
     pub open: egui::Rect,
     pub demo: egui::Rect,
     /// The recent files listed (as many as fit), in list order.
@@ -95,6 +98,7 @@ impl Default for StartRects {
         Self {
             new_design: egui::Rect::NOTHING,
             example: egui::Rect::NOTHING,
+            offsets: egui::Rect::NOTHING,
             open: egui::Rect::NOTHING,
             demo: egui::Rect::NOTHING,
             recent: [egui::Rect::NOTHING; crate::recent::RECENT_CAP],
@@ -106,6 +110,7 @@ impl Default for StartRects {
 pub fn start_card(
     ui: &mut egui::Ui,
     recent: &[crate::recent::RecentEntry],
+    import_busy: bool,
     tr: seacraft_core::i18n::Tr,
 ) -> (StartAction, StartRects) {
     use seacraft_core::i18n::Key;
@@ -116,7 +121,7 @@ pub fn start_card(
     // The recent files under the buttons, as many as the window has room
     // for (a heading and one row each).
     const ROW: f32 = 22.0;
-    const BASE: f32 = 268.0;
+    const BASE: f32 = 302.0;
     let room = ((full.height() - BASE - 40.0 - 28.0) / ROW)
         .floor()
         .max(0.0) as usize;
@@ -167,6 +172,15 @@ pub fn start_card(
                     if r.clicked() {
                         action = StartAction::Example;
                     }
+                }
+                // One import at a time: not while the control channel's is fitting.
+                let r = ui
+                    .add_enabled_ui(!import_busy, |ui| button(ui, tr.s(Key::StartOffsets), None))
+                    .inner
+                    .on_hover_text(tr.s(Key::MenuFileNewOffsetsTip));
+                rects.offsets = r.rect;
+                if r.clicked() {
+                    action = StartAction::Offsets;
                 }
                 let r = button(ui, tr.s(Key::StartOpen), Some(keys(egui::Key::O)));
                 rects.open = r.rect;
@@ -1362,7 +1376,11 @@ fn draw_outlines(
 }
 
 /// A uniform-scale map from model `(u, v)` (v up) into `rect`, centred.
-fn fit(rect: egui::Rect, min: (f64, f64), max: (f64, f64)) -> impl Fn(f64, f64) -> egui::Pos2 {
+pub(crate) fn fit(
+    rect: egui::Rect,
+    min: (f64, f64),
+    max: (f64, f64),
+) -> impl Fn(f64, f64) -> egui::Pos2 {
     let w = (max.0 - min.0).max(1e-6);
     let h = (max.1 - min.1).max(1e-6);
     let scale = (rect.width() as f64 / w).min(rect.height() as f64 / h);

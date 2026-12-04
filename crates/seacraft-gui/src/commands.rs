@@ -143,6 +143,34 @@ pub fn install_generated(
     }
 }
 
+// ---- model.import_offsets -----------------------------------------------
+
+/// The result of [`import_offsets`]: the fit report plus the new model's size.
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportResult {
+    #[serde(flatten)]
+    pub report: seacraft_core::offsets_fit::FitReport,
+    pub points: usize,
+    pub faces: usize,
+    pub layers: usize,
+}
+
+/// Install a hull the fit already built (the window's import job, for File > New > From a table
+/// of offsets and `model.import_offsets`).
+pub fn install_imported(
+    app: &mut App,
+    surface: seacraft_core::Surface,
+    report: seacraft_core::offsets_fit::FitReport,
+) -> ImportResult {
+    app.load_imported(surface);
+    ImportResult {
+        report,
+        points: app.control_point_count(),
+        faces: app.face_count(),
+        layers: app.layer_count(),
+    }
+}
+
 // ---- points.select / points.select_line ----------------------------------
 
 /// Replace the selection with `points` (an empty slice clears it), making the
@@ -785,6 +813,10 @@ pub struct OffsetsResult {
     pub buttocks_m: Vec<f64>,
     pub stations: Vec<OffsetStation>,
     pub max_half_breadth_m: f64,
+    /// The two end stations ([`seacraft_core::offsets::end_stations`]), which the view's *Copy
+    /// CSV* writes so the import keeps the hull's length; not part of the control reply.
+    #[serde(skip)]
+    pub ends: Vec<OffsetStation>,
 }
 
 /// A non-empty list of positive ordinates, sorted ascending.
@@ -825,6 +857,7 @@ pub fn offsets_in(model: ModelView<'_>, params: &OffsetsParams) -> Result<Offset
     let table: TableOfOffsets =
         seacraft_core::offsets::table_of_offsets(&hull, params.stations, &waterlines, &buttocks);
     let max_half_breadth_m = table.max_half_breadth();
+    let ends = seacraft_core::offsets::end_stations(&hull, &waterlines, &buttocks).stations;
     Ok(OffsetsResult {
         level,
         keel_z: table.keel_z,
@@ -832,6 +865,7 @@ pub fn offsets_in(model: ModelView<'_>, params: &OffsetsParams) -> Result<Offset
         buttocks_m: table.buttocks_m,
         stations: table.stations,
         max_half_breadth_m,
+        ends,
     })
 }
 

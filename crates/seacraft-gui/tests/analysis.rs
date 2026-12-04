@@ -347,14 +347,23 @@ fn copy_csv_puts_the_table_on_the_clipboard() {
     assert_eq!(copied, vec![&csv], "Copy CSV copies the table");
     assert!(app.status().contains("10 rows copied"), "{}", app.status());
 
-    // The offsets' missing values are empty fields.
+    // The offsets copy in the layout the import reads: a baseline row, a header, the stations
+    // and the two ends; missing values are empty fields.
     app.open_analysis_view(AnalysisView::Offsets);
     app.wait_analysis_view(AnalysisView::Offsets);
     let csv = app.analysis_view_csv(AnalysisView::Offsets).unwrap();
     let stations = app.analysis_inputs().offsets.stations;
-    assert_eq!(csv.lines().count(), 1 + stations);
+    assert_eq!(csv.lines().count(), 2 + stations + 2);
+    assert_eq!(
+        seacraft_gui::analysis_views::copied_rows(&csv),
+        stations + 2
+    );
     assert!(!csv.contains(NO_VALUE));
-    assert!(csv.lines().next().unwrap().contains("WL "));
+    assert!(csv
+        .lines()
+        .nth(1)
+        .unwrap()
+        .starts_with("station_x,keel,sheer,sheer_hb,wl:"));
 }
 
 #[test]

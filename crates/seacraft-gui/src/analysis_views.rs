@@ -7,7 +7,8 @@
 //! rule: a result keeps the revision key it was computed for and is shown
 //! dimmed once the key has moved on, until *Compute* or F5 recomputes it.
 //! The result is drawn with the engineering table ([`panels::eng_table`]),
-//! and *Copy CSV* copies that table ([`to_csv`]).
+//! and *Copy CSV* copies that table ([`to_csv`]), or for the offsets the table the import
+//! reads ([`copy_csv`]).
 //!
 //! Everything here is a function of the views' state and a result; the
 //! [`App`](crate::App) owns the revision keys, runs the jobs and applies the
@@ -508,6 +509,37 @@ fn offsets_table(o: &OffsetsResult, tr: Tr) -> ViewTable {
         })
         .collect();
     ViewTable { columns, rows }
+}
+
+/// What *Copy CSV* puts on the clipboard: the view's table, except for the offsets, whose copy is
+/// the table in the wide layout the import reads ([`seacraft_core::offsets::csv_wide`]: sheer at
+/// the deck edge, the end stations, headers the reader knows), so a copy saved to a file opens
+/// as File ▸ New ▸ From a table of offsets….
+pub fn copy_csv(result: &ViewResult, tr: Tr) -> String {
+    match result {
+        ViewResult::Offsets(o) => {
+            let table = seacraft_core::offsets::TableOfOffsets {
+                keel_z: o.keel_z,
+                waterlines_m: o.waterlines_m.clone(),
+                buttocks_m: o.buttocks_m.clone(),
+                stations: o.stations.clone(),
+            };
+            let ends = seacraft_core::offsets::TableOfOffsets {
+                stations: o.ends.clone(),
+                ..table.clone()
+            };
+            seacraft_core::offsets::csv_wide(&table, &ends)
+        }
+        _ => to_csv_tr(&table_tr(result, tr), tr),
+    }
+}
+
+/// Rows of data in a [`copy_csv`] text: its lines but the header (and the offsets' baseline row,
+/// which comes first).
+pub fn copied_rows(csv: &str) -> usize {
+    let lines = csv.lines().count();
+    let baseline = csv.starts_with("baseline,");
+    lines.saturating_sub(1 + usize::from(baseline))
 }
 
 fn trim_table(s: &TrimScanResult, tr: Tr) -> ViewTable {
@@ -1155,6 +1187,13 @@ fn flat_pattern(ui: &mut egui::Ui, name: &str, plate: &Unfolded, tr: Tr) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the offsets' leading baseline row is not data: a plate named `baseline` is a row.
+    #[test]
+    fn copied_rows_counts_a_row_named_baseline() {
+        assert_eq!(copied_rows("baseline,0\nstation_x,keel\n1,0\n2,0\n"), 2);
+        assert_eq!(copied_rows("layer,area\nbaseline,2\nhull,3\n"), 2);
+    }
 
     fn sample() -> ViewTable {
         ViewTable {

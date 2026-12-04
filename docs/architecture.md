@@ -68,6 +68,9 @@ crates/seacraft-core/
                             net primitives (mod.rs), shared acceptance checks (checks.rs),
                             one file per hull (runabout.rs, wigley.rs, ...)
   src/parametric.rs         parametric hull generator (displacement/planing/yacht) from principal dims
+  src/offsets_import.rs     table of offsets CSV reader: long layout (`seacraft offsets --csv`) and wide (printed)
+  src/offsets_fit.rs        fit a half-model net to a table of offsets: sections, chines, ends, corrected until the
+                            refined surface meets the readings; reports each reading's distance
   src/optimize.rs           Nelder–Mead + optimize_hull: reshape Cp/LCB/L-B for least R_T at a speed, displacement held
   src/seakeeping.rs         Lewis sections; 2D heave added mass/damping by Frank close-fit panels (B7a); STF strip-theory heave & pitch RAOs (B7b)
   src/project.rs            <model>.seacraft.json sidecar: loading conditions, compartments, damage cases, windage, report settings, the floodable length layout
@@ -106,6 +109,7 @@ crates/seacraft-gui/
   src/selection.rs          the selected control points and the active one
   src/connected_presets.rs  the user's connected-edit.json beside the settings
   src/history.rs            snapshot undo/redo (64)
+  src/import_dialog.rs      File ▸ New ▸ From a table of offsets: problems to leave out, options, preview fitted in a Job
   src/messages.rs           typed message log (level, text, time) + Messages window
   src/recent.rs             File > Open recent list, JSON eframe::Storage in the data dir
   src/autosave.rs           periodic autosave (30 s, locked session pair) + startup crash recovery modal

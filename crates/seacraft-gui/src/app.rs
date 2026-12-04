@@ -454,10 +454,13 @@ pub enum ExportKind {
     LinesplanIges,
     /// The table of offsets as a printable PDF, in millimetres.
     OffsetsPdf,
+    /// The table of offsets as CSV, in the wide layout the import reads
+    /// ([`seacraft_core::offsets::csv_wide`]), as the Offsets view copies it.
+    OffsetsCsv,
 }
 
 impl ExportKind {
-    pub const ALL: [ExportKind; 10] = [
+    pub const ALL: [ExportKind; 11] = [
         ExportKind::Obj,
         ExportKind::Stl,
         ExportKind::ThreeMf,
@@ -468,6 +471,7 @@ impl ExportKind {
         ExportKind::LinesplanDxf,
         ExportKind::LinesplanIges,
         ExportKind::OffsetsPdf,
+        ExportKind::OffsetsCsv,
     ];
 
     pub fn label(self) -> &'static str {
@@ -489,6 +493,7 @@ impl ExportKind {
             ExportKind::LinesplanDxf => tr.s(Key::ExportLinesplanDxf),
             ExportKind::LinesplanIges => tr.s(Key::ExportLinesplanIges),
             ExportKind::OffsetsPdf => tr.s(Key::ExportOffsetsPdf),
+            ExportKind::OffsetsCsv => tr.s(Key::ExportOffsetsCsv),
         }
     }
 
@@ -504,6 +509,7 @@ impl ExportKind {
             ExportKind::LinesplanDxf => "dxf",
             ExportKind::LinesplanIges => "igs",
             ExportKind::OffsetsPdf => "pdf",
+            ExportKind::OffsetsCsv => "csv",
         }
     }
 
@@ -576,10 +582,46 @@ struct ModelState {
     saved_state: Option<(String, Project)>,
 }
 
+/// What an import would replace, as it stood when the import began: the model's revision, the
+/// project's, and the project itself (its KG included, which the dock sets without either
+/// revision moving). An import is installed only over the same, so it never replaces an edit
+/// made while it waited.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplaceStamp {
+    revision: u64,
+    project_rev: u64,
+    project: Project,
+}
+
+/// A table of offsets being fitted off the window thread.
+struct ImportJob {
+    /// Where the table came from, for the log: its path, or the control method.
+    source: String,
+    /// The model's name: the table file's stem.
+    name: Option<String>,
+    /// The design draft, measured from the table's keel.
+    draft: Option<f64>,
+    /// A control request's reply, sent when the fit is installed or dropped.
+    reply: Option<std::sync::mpsc::Sender<serde_json::Value>>,
+    /// What was left out of the table before the fit.
+    left_out: Vec<seacraft_core::offsets_fit::FitIssue>,
+    /// What the fit would replace, when it started: anything changed since makes it stale.
+    stamp: ReplaceStamp,
+    job: Job<ImportedOffsets>,
+}
+
+/// A hull fitted to a table of offsets, as the window's import job returns it.
+struct ImportedOffsets {
+    surface: Surface,
+    report: seacraft_core::offsets_fit::FitReport,
+}
+
 /// Which file dialog is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DialogKind {
     Open,
+    /// File > New > From a table of offsets: a CSV to fit a hull to.
+    ImportOffsets,
     SaveAs,
     Export(ExportKind),
     /// The HTML design report, written with the project's report settings.
@@ -603,6 +645,8 @@ enum PendingAction {
     /// The New design dialog on *Example*.
     NewExample,
     Open,
+    /// File > New > From a table of offsets.
+    ImportOffsets,
     /// File > Open recent (the path waits in `App::pending_recent`).
     OpenRecent,
     Quit,
@@ -1195,6 +1239,10 @@ pub struct App {
     start_rects: Option<crate::new_design::StartRects>,
     /// A design report being written on a worker thread, and its path.
     report_job: Option<(PathBuf, Job<()>)>,
+    /// File > New > From a table of offsets: the table's path and the fit running off the window.
+    import_job: Option<ImportJob>,
+    /// File > New > From a table of offsets…, once the file is read: its dialog.
+    import_dialog: Option<crate::import_dialog::ImportDialogState>,
     /// A wave-pattern image being encoded and written.
     wave_image_job: Option<(PathBuf, Job<()>)>,
     /// The File > Builder templates window is open.
@@ -1603,6 +1651,8 @@ impl App {
             project_settings: None,
             start_rects: None,
             report_job: None,
+            import_job: None,
+            import_dialog: None,
             wave_image_job: None,
             show_templates: false,
             templates_params: crate::commands::TemplatesParams::default(),
@@ -2565,6 +2615,7 @@ impl App {
         self.new_design_window(ui);
         self.model_windows(ui);
         self.project_settings_window(ui);
+        self.import_dialog_window(ui);
         self.dialog_window(ui);
         self.report_options_window(ui);
         self.templates_window(ui);
@@ -2573,6 +2624,7 @@ impl App {
         self.finish_project_edit_frame(ui.ctx());
         self.messages_window(ui);
         self.poll_report(ui.ctx());
+        self.poll_import(ui.ctx());
         self.poll_wave_image(ui.ctx());
         self.intercept_close(ui.ctx());
         self.pending_window(ui);
@@ -2610,6 +2662,7 @@ impl App {
         if self.new_design.is_some()
             || self.project_settings.is_some()
             || self.transform_dialog.is_some()
+            || self.import_dialog.is_some()
             || self.autosave_prompt_open()
         {
             return;
@@ -2814,6 +2867,17 @@ impl App {
                             .clicked()
                         {
                             self.request(PendingAction::NewDemo);
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                self.import_job.is_none(),
+                                egui::Button::new(tr.s(Key::MenuFileNewOffsets)),
+                            )
+                            .on_hover_text(tr.s(Key::MenuFileNewOffsetsTip))
+                            .clicked()
+                        {
+                            self.request(PendingAction::ImportOffsets);
                             ui.close();
                         }
                     });
@@ -3217,13 +3281,14 @@ impl App {
         let (action, rects) = egui::CentralPanel::default()
             .show(ui, |ui| {
                 self.central_rect = ui.available_rect_before_wrap();
-                crate::new_design::start_card(ui, &recent, tr)
+                crate::new_design::start_card(ui, &recent, self.import_job.is_some(), tr)
             })
             .inner;
         self.start_rects = Some(rects);
         match action {
             crate::new_design::StartAction::NewDesign => self.request(PendingAction::NewDesign),
             crate::new_design::StartAction::Example => self.request(PendingAction::NewExample),
+            crate::new_design::StartAction::Offsets => self.request_import_offsets(),
             crate::new_design::StartAction::Open => self.request(PendingAction::Open),
             crate::new_design::StartAction::Demo => self.request(PendingAction::NewDemo),
             crate::new_design::StartAction::OpenRecent(i) => {
@@ -3565,6 +3630,7 @@ impl App {
             PendingAction::NewDesign => self.open_new_design(),
             PendingAction::NewExample => self.open_new_design_on_example(),
             PendingAction::Open => self.open_dialog(DialogKind::Open),
+            PendingAction::ImportOffsets => self.open_dialog(DialogKind::ImportOffsets),
             PendingAction::OpenRecent => {
                 if let Some(path) = self.pending_recent.take() {
                     self.load(path);
@@ -3608,6 +3674,7 @@ impl App {
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_else(|| demo.to_string_lossy().to_string())
             }
+            DialogKind::ImportOffsets => dir.join("offsets.csv").to_string_lossy().to_string(),
             DialogKind::SaveAs => dir
                 .join(format!("{clean}.fef"))
                 .to_string_lossy()
@@ -3935,6 +4002,21 @@ impl App {
                 let defaults = crate::commands::OffsetsParams::default();
                 return self.write_offsets_pdf(path, &defaults, false).map(|_| ());
             }
+            // The Offsets view's default table, as its Copy CSV writes it.
+            ExportKind::OffsetsCsv => {
+                let defaults = crate::commands::OffsetsParams::default();
+                let tr = self.tr();
+                match crate::commands::offsets_in(crate::commands::ModelView::of(self), &defaults) {
+                    Ok(r) => write_atomic(
+                        path,
+                        crate::analysis_views::copy_csv(
+                            &crate::analysis_views::ViewResult::Offsets(r),
+                            tr,
+                        ),
+                    ),
+                    Err(e) => Err(std::io::Error::other(e)),
+                }
+            }
         };
         self.log_export(kind.label_tr(self.tr()), path, written)
     }
@@ -4042,6 +4124,7 @@ impl App {
         let tr = self.tr();
         let title = match dialog.kind {
             DialogKind::Open => tr.s(Key::DialogOpenFef),
+            DialogKind::ImportOffsets => tr.s(Key::DialogImportOffsets),
             DialogKind::SaveAs => tr.s(Key::DialogSaveAs),
             DialogKind::Export(k) => k.label_tr(tr),
             DialogKind::Report => tr.s(Key::DialogDesignReport),
@@ -4080,6 +4163,7 @@ impl App {
                 ui.separator();
                 let wanted = match dialog.kind {
                     DialogKind::Open | DialogKind::SaveAs => ".fef".to_owned(),
+                    DialogKind::ImportOffsets => ".csv".to_owned(),
                     DialogKind::Export(k) => format!(".{}", k.extension()),
                     DialogKind::Report => ".html".to_owned(),
                     DialogKind::Templates | DialogKind::Panels => ".pdf".to_owned(),
@@ -4139,6 +4223,7 @@ impl App {
                 let tr = self.tr();
                 self.open_model(&path).map_err(|e| e.render(tr))
             }
+            DialogKind::ImportOffsets => self.start_import_offsets(&path),
             DialogKind::SaveAs => self.write_model(&path),
             DialogKind::Export(kind) => self.write_export(kind, &path),
             DialogKind::Report => self.start_report(&path),
@@ -7287,6 +7372,280 @@ impl App {
         });
         self.report_job = Some((path, job));
         Ok(())
+    }
+
+    /// Read the table at `path` and start fitting a hull to it off the window thread. A file that
+    /// cannot be read or parsed is the dialog's error (it stays open on it).
+    fn start_import_offsets(&mut self, path: &std::path::Path) -> Result<(), String> {
+        use seacraft_core::i18n::Key;
+        let tr = self.tr();
+        let read = std::fs::read_to_string(path)
+            .map_err(|e| {
+                tr.fmt(
+                    Key::LogCannotRead,
+                    &[
+                        ("path", &path.display().to_string()),
+                        ("error", &e.to_string()),
+                    ],
+                )
+            })
+            .and_then(|text| {
+                seacraft_core::offsets_import::parse(&text)
+                    .map_err(|e| format!("{}: {e}", path.display()))
+            });
+        let table = match read {
+            Ok(table) => table,
+            Err(msg) => {
+                self.log(Level::Error, msg.clone());
+                return Err(msg);
+            }
+        };
+        let subdivision = seacraft_core::SubdivisionOptions {
+            level: self.subdivision_level(),
+            mode: self.subdivision_mode(),
+        };
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        self.import_dialog = Some(crate::import_dialog::ImportDialogState::new(
+            path.display().to_string(),
+            name,
+            table,
+            subdivision,
+            self.replace_stamp(),
+        ));
+        Ok(())
+    }
+
+    /// The import dialog, once a table is read; *Import* installs its fit.
+    fn import_dialog_window(&mut self, ui: &mut egui::Ui) {
+        use crate::import_dialog::ImportDialogAction;
+        use seacraft_core::i18n::Key;
+        let tr = self.tr();
+        let Some(state) = self.import_dialog.as_mut() else {
+            return;
+        };
+        match crate::import_dialog::import_dialog(ui.ctx(), state, tr) {
+            ImportDialogAction::None => {}
+            ImportDialogAction::Cancel => self.import_dialog = None,
+            ImportDialogAction::Import(r) => {
+                let opened_at = state.opened_at.clone();
+                self.import_dialog = None;
+                let r = *r;
+                if self.replace_stamp() != opened_at {
+                    // Another model or a project edit arrived while the dialog was open (the
+                    // control channel): it is not replaced without asking again.
+                    self.log(
+                        Level::Warning,
+                        tr.fmt(Key::LogImportOffsetsStale, &[("path", &r.source)]),
+                    );
+                    return;
+                }
+                self.finish_import(r.surface, r.report, r.name, r.draft, &r.left_out, tr);
+            }
+        }
+    }
+
+    /// The import dialog, while it is open (test hook).
+    pub fn import_dialog(&self) -> Option<&crate::import_dialog::ImportDialogState> {
+        self.import_dialog.as_ref()
+    }
+
+    /// The import dialog's state, to set its fields as a user would (test hook).
+    pub fn import_dialog_mut(&mut self) -> Option<&mut crate::import_dialog::ImportDialogState> {
+        self.import_dialog.as_mut()
+    }
+
+    /// Install a fitted hull as the model: its name, the drawing's draft converted to SeaCraft's
+    /// datum, and the log lines naming what was left out, the fit's warnings and how close it is.
+    fn finish_import(
+        &mut self,
+        mut surface: Surface,
+        report: seacraft_core::offsets_fit::FitReport,
+        name: Option<String>,
+        draft: Option<f64>,
+        left_out: &[seacraft_core::offsets_fit::FitIssue],
+        tr: seacraft_core::i18n::Tr,
+    ) -> crate::commands::ImportResult {
+        use seacraft_core::i18n::Key;
+        if let Some(name) = name {
+            surface.settings.name = name;
+        }
+        if let Some(d) = draft {
+            // Checked already: the dialog does not import, nor the job finish, with a draft
+            // below the fitted hull.
+            surface.settings.draft = report.draft_from_table(d).max(0.0);
+        }
+        let stations = report.stations.len();
+        let result = crate::commands::install_imported(self, surface, report);
+        for issue in left_out {
+            self.log(
+                Level::Warning,
+                tr.fmt(
+                    Key::LogImportOffsetsLeftOut,
+                    &[
+                        ("what", &issue.leave_out.describe(tr)),
+                        ("why", &issue.message),
+                    ],
+                ),
+            );
+        }
+        for w in &result.report.warnings {
+            self.log(Level::Warning, w.message(tr));
+        }
+        // Without a draft from the import, the one set later is read off the drawing: the
+        // status ends on the correction it needs (FitReport::keel_below_table_m).
+        let below = result.report.keel_below_table_m;
+        let key = match draft {
+            Some(_) => Key::StatusImportedOffsets,
+            None if below > 1e-3 => Key::StatusImportedOffsetsDatum,
+            None => Key::StatusImportedOffsetsNoDraft,
+        };
+        self.log(
+            Level::Info,
+            tr.fmt(
+                key,
+                &[
+                    ("stations", &stations.to_string()),
+                    ("worst", &format!("{:.2}", result.report.worst_m * 1000.0)),
+                    ("mean", &format!("{:.2}", result.report.mean_m * 1000.0)),
+                    ("mm", &format!("{:.1}", below * 1000.0)),
+                ],
+            ),
+        );
+        result
+    }
+
+    /// Start fitting `table` off the window thread; [`Self::poll_import`] installs the result. One
+    /// fit at a time: a second is refused while one runs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_import_job(
+        &mut self,
+        table: seacraft_core::offsets_import::OffsetsTable,
+        opts: seacraft_core::offsets_fit::FitOptions,
+        source: String,
+        name: Option<String>,
+        draft: Option<f64>,
+        left_out: Vec<seacraft_core::offsets_fit::FitIssue>,
+        reply: Option<std::sync::mpsc::Sender<serde_json::Value>>,
+    ) -> Result<(), String> {
+        use seacraft_core::i18n::Key;
+        let tr = self.tr();
+        if self.import_job.is_some() {
+            // The control channel's error, in English as its replies are.
+            let en = seacraft_core::i18n::Tr::new(seacraft_core::i18n::Locale::En);
+            return Err(en.s(Key::LogImportOffsetsBusy).to_owned());
+        }
+        self.set_status(tr.fmt(Key::StatusImportFitting, &[("path", &source)]));
+        let job = Job::spawn(self.revision, move || {
+            let (surface, report) = seacraft_core::offsets_fit::fit(&table, &opts)?;
+            if let Some(d) = draft {
+                report.draft_on_net(d)?;
+            }
+            Ok(ImportedOffsets { surface, report })
+        });
+        self.import_job = Some(ImportJob {
+            source,
+            name,
+            draft,
+            reply,
+            left_out,
+            stamp: self.replace_stamp(),
+            job,
+        });
+        Ok(())
+    }
+
+    /// What an import begun now would replace ([`ReplaceStamp`]).
+    pub fn replace_stamp(&self) -> ReplaceStamp {
+        ReplaceStamp {
+            revision: self.revision,
+            project_rev: self.project_rev,
+            project: self.project.clone(),
+        }
+    }
+
+    /// Replace the model with an imported hull, as one undo step back to the current one.
+    pub fn load_imported(&mut self, surface: Surface) {
+        self.replace_model_undoably(|app| app.load_generated(surface));
+    }
+
+    /// Whether a table of offsets is being fitted (test hook).
+    pub fn import_running(&self) -> bool {
+        self.import_job.is_some()
+    }
+
+    /// File > New > From a table of offsets, as the menu asks for it (tests and scripts).
+    pub fn request_import_offsets(&mut self) {
+        self.request(PendingAction::ImportOffsets);
+    }
+
+    /// Install a finished fit as the model, unless the model changed while it ran: the fit then
+    /// replaces nothing, and the log (and a control request's reply) says so.
+    fn poll_import(&mut self, ctx: &egui::Context) {
+        let Some(running) = &self.import_job else {
+            return;
+        };
+        use seacraft_core::i18n::Key;
+        let tr = self.tr();
+        // Replies to the control channel are English, whatever the window's language.
+        let en = seacraft_core::i18n::Tr::new(seacraft_core::i18n::Locale::En);
+        // A fit overtaken by another model or project is dropped at once: its result could only
+        // replace edits made meanwhile, and a running stale fit would hold the next import.
+        let stale = running.stamp != self.replace_stamp();
+        let outcome = if stale {
+            None
+        } else {
+            match running.job.poll() {
+                crate::jobs::Poll::Running => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    return;
+                }
+                crate::jobs::Poll::Failed(e) => Some(Err(e)),
+                crate::jobs::Poll::Done(done) => Some(Ok(done)),
+            }
+        };
+        let ImportJob {
+            source,
+            name,
+            draft,
+            reply,
+            left_out,
+            ..
+        } = self.import_job.take().expect("a running import");
+        let answer = match outcome {
+            None => {
+                self.log(
+                    Level::Warning,
+                    tr.fmt(Key::LogImportOffsetsStale, &[("path", &source)]),
+                );
+                let msg = en.fmt(Key::LogImportOffsetsStale, &[("path", &source)]);
+                serde_json::json!({ "ok": false, "error": msg })
+            }
+            Some(Err(e)) => {
+                self.log(
+                    Level::Error,
+                    tr.fmt(
+                        Key::LogImportOffsetsFailed,
+                        &[("path", &source), ("error", &e)],
+                    ),
+                );
+                let msg = en.fmt(
+                    Key::LogImportOffsetsFailed,
+                    &[("path", &source), ("error", &e)],
+                );
+                serde_json::json!({ "ok": false, "error": msg })
+            }
+            Some(Ok(ImportedOffsets {
+                surface, report, ..
+            })) => {
+                let result = self.finish_import(surface, report, name, draft, &left_out, tr);
+                let mut v = serde_json::to_value(&result).unwrap_or_default();
+                v["left_out"] = serde_json::to_value(&left_out).unwrap_or_default();
+                serde_json::json!({ "ok": true, "result": v })
+            }
+        };
+        if let Some(reply) = reply {
+            let _ = reply.send(answer);
+        }
     }
 
     /// Collect a finished report job, if any.
@@ -11820,11 +12179,11 @@ impl App {
             .map(|r| crate::analysis_views::table_tr(r, tr))
     }
 
-    /// A view's table as the CSV *Copy CSV* puts on the clipboard.
+    /// The CSV *Copy CSV* puts on the clipboard ([`crate::analysis_views::copy_csv`]).
     pub fn analysis_view_csv(&self, view: crate::analysis_views::AnalysisView) -> Option<String> {
         let tr = self.tr();
-        self.analysis_view_table(view)
-            .map(|t| crate::analysis_views::to_csv_tr(&t, tr))
+        self.analysis_view_result(view)
+            .map(|r| crate::analysis_views::copy_csv(r, tr))
     }
 
     /// A view shows a result computed for other inputs.
@@ -11896,8 +12255,7 @@ impl App {
             ViewAction::CopyCsv => {
                 if let Some(csv) = self.analysis_view_csv(view) {
                     let tr = self.tr();
-                    let rows = csv.lines().count().saturating_sub(1);
-                    let rows_s = rows.to_string();
+                    let rows_s = crate::analysis_views::copied_rows(&csv).to_string();
                     ctx.copy_text(csv);
                     self.set_status(tr.fmt(
                         seacraft_core::i18n::Key::AnalysisStatusCopiedCsv,
