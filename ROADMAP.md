@@ -85,14 +85,18 @@ At level 5 the old path asks wgpu for a 403 MiB vertex buffer, over its 256 MiB 
 takes about 140 ms to build and 12 ms to upload. Since 2026-11-26 a mesh over about 24 000 refined faces is built in
 a background job while the window draws the highest level under that at once (level 3 for `container-230m`), so an
 edit no longer waits for it; orbiting is unchanged (alternating runs against 0.7.0 on a loaded machine). A pause of
-about half a second after an edit to `container-230m` remains, at level 3 as well as 5, from something other than
-the mesh; it is not yet profiled.
+about half a second after an edit to `container-230m` remains, at level 3 as well as 5. A profile on 2026-12-03 found
+three causes on the window thread, each 30 to 45 ms in the frame after the edit: the render mesh, built at once
+because the hull is under the face budget; the tank volumes, clipped to the hull again on every edit and every drag
+frame; and the index that hides the control net behind the hull, rebuilt from scratch.
 
 - [x] Profile the cost per frame.
 - [x] Cut the waterline once per mesh and plane instead of once per view per frame.
 - [ ] Draw the hull on the GPU, so that moving the camera does not rebuild or resend its triangles. Done in
   code, and the frame target (16.7 ms at levels 4 and 5) is met above. The CPU target, 8 ms per orbit frame at
   levels 3, 4 and 5, is not: level 5 takes 8.7-10.2 ms, and levels 3 and 4 sit at the limit.
+- [ ] Remove the pause after an edit: build the mesh, the clipped tank volumes and the control net's hiding index
+  off the window thread, showing the previous ones as stale until the new ones land.
 - Done when orbiting the largest example stays smooth at level 4, with the numbers recorded before and after.
 
 ### M3: Selection
@@ -109,6 +113,9 @@ the mesh; it is not yet profiled.
   a box barge's closed form and the damage solver (`docs/oracles.md` §53 to §55), not against a published
   floodable length table.
 - [ ] VRML import, and edge extrusion in the GUI.
+- [ ] FREE!ship's binary `.fbm` import, read only, for the open FREE!ship versions: ported from GPL FREE!ship source
+  and attributed in `ATTRIBUTION.md`, which names the version read from; a newer or closed version is refused by
+  name. Checked against FREE!ship's own `.fef` export of the same model.
 - [x] One speed shared across the Performance tab and the Wave pattern view (resistance, waves, seakeeping).
 - [x] Grey out the resistance curve where the method does not apply: all of the Holtrop curve for a hull outside
   its Cp, L/B or B/T range, and DSYHS speeds outside Fn 0.15 to 0.75. Neither Holtrop paper prints a top Froude
@@ -124,7 +131,7 @@ the mesh; it is not yet profiled.
 - [x] Ship full licence texts with binaries: `cargo xtask dist` writes them from the crates that are compiled in.
 - [x] Add release packaging: a version tag builds a Linux archive, AppImage and Flatpak bundle, a Windows zip
   and macOS disk images, then creates a draft release (`.github/workflows/release.yml`, `packaging/`).
-- [x] Make the first release: 0.3.0-beta.1 (2026-11-07) was the first, 0.7.0 (2026-11-26) the latest.
+- [x] Make the first release: 0.3.0-beta.1 (2026-11-07) was the first, 0.8.0 (2026-12-04) the latest.
 - [ ] Have someone open the GUI on Windows and on a Mac; the builds there are tested only by CI.
 - [x] Decide on publishing to crates.io: not now. The people a release is for download a program, and the
   library API is not meant to be stable yet. Flathub waits too, since it must build from source.
@@ -159,6 +166,84 @@ the mesh; it is not yet profiled.
   (`materials.rs`; `seacraft materials`, `materials_estimate`, File ▸ Builder materials…).
 - [ ] A build pack: patterns, offsets, panels and a cutting list in one document.
 
+M7 to M12 come from a survey on 2026-12-03 of competing tools, published methods and what users ask for. Every
+source that survey named is a lead, not an oracle, until someone has read it (`docs/oracles.md`).
+
+### M7: Hull from plans
+
+Starting a hull from a drawing or a printed table of offsets is what amateur builders ask for most. It also opens
+the published hulls in Possible later work, which need an example fitted to printed lines.
+
+- [ ] Import a table of offsets (CSV: half-breadths at stations and waterlines, with the sheer and keel profile) and
+  fit a control net to it. Offsets written by `seacraft offsets` and read back give the same numbers within a
+  stated tolerance.
+- [ ] Background images in the Profile, Plan and Body views, each calibrated by two points of known position, with
+  opacity, saved in the project.
+- [ ] The same on the command line, over the control channel and over MCP.
+- [ ] An example fitted to published lines: DTMB 5415 or a textbook hull with printed offsets.
+- Done when a hull imported from offsets or traced over an image gives back its source offsets within a stated
+  tolerance, in tests.
+
+### M8: Stability booklet
+
+Closes the gap review's "other criteria sets" and "stability booklet output". It can ship in small pieces, each
+reusing numbers that already have oracles.
+
+- [ ] Tank sounding and ullage tables: volume, centres and free-surface moment by sounding, from the existing tank
+  clipping.
+- [ ] An inclining test: lightship displacement and KG from weight shifts and pendulum readings.
+- [ ] Limiting KG, or minimum GM, against draft for the criteria in force.
+- [ ] Criteria sets as data, so a user can enter their own, for example from a standard they hold. SeaCraft ships
+  no paywalled text or coefficients.
+- [ ] A stability booklet PDF: hydrostatics, cross curves, tank tables, loading conditions and their criteria,
+  under a banner that says no authority has approved it.
+- Done when each piece is in the window, on the command line and over MCP, and the inclining test and limiting KG
+  each have an oracle.
+
+### M9: Powering
+
+Finishes the chain from effective power to brake power; `resistance.rs` already gives Holtrop's wake fraction and
+thrust deduction.
+
+- [ ] Wageningen B-series open-water curves (Oosterveld and van Oossanen, 1975).
+- [ ] Propeller selection for a speed or a power: diameter, pitch ratio, efficiency, rpm.
+- [ ] Cavitation checks: Keller and Burrill.
+- [ ] Engine matching: brake power, gear ratio and the operating point on an engine curve.
+- Done when the B-series polynomials reproduce a published KT and KQ table, and a published worked example selects
+  the same propeller.
+
+### M10: Sailing
+
+Resistance already has upright DSYHS for sailing yachts, and `yacht-10m` is an example.
+
+- [ ] Foils and appendages (keel, rudder, centreboard) from NACA sections, as layers.
+- [ ] A sail plan, its centre of effort, the centre of lateral resistance and the lead between them.
+- [ ] Heeled resistance and side force.
+- [ ] A velocity prediction program: polars from an open sail-force model.
+- Done when the balance and heeled resistance each have an oracle, and the polars are compared with a published
+  polar for a yacht with known lines.
+
+### M11: Solver bridges
+
+Hands the hull to open solvers that do what SeaCraft does not, 3D panel seakeeping and viscous flow, instead of
+writing them here.
+
+- [ ] Capytaine: a watertight panel mesh of the wetted hull and a case script.
+- [ ] OpenFOAM: a case folder with the hull geometry, mesh set-up and free surface.
+- [ ] Michlet input, and GHS `.gf` geometry.
+- Done when each export opens and runs in its solver for an example hull, and one result from each is compared
+  with SeaCraft's own.
+
+### M12: Browser build
+
+SeaCraft without an install: for lab PCs and Chromebooks, and for those stopped by the unsigned Windows and macOS
+programs.
+
+- [ ] `seacraft-core` builds for `wasm32-unknown-unknown`.
+- [ ] The window runs in a browser on WebGPU or WebGL2, opening and saving files on the user's machine.
+- [ ] Each release publishes it with the website.
+- Done when, in CI, the browser build opens an example hull, edits it, shows its hydrostatics and saves it.
+
 ## Possible later work
 
 These have no milestone and no date; the roadmap is not worked in order, and they are here so they are not lost.
@@ -180,20 +265,43 @@ These have no milestone and no date; the roadmap is not worked in order, and the
 - Seakeeping on Wigley II and IV (L/B 5) from the same Journée (1992) report, with the same test code: II was run
   at Fn 0.2 only and IV not at Fn 0.4.
 
+From the 2026-12-03 survey, with the same caution about its sources:
+
+- Longitudinal strength: still-water shear force and bending moment from a loading condition, then on a standard
+  wave, with box-barge closed forms as oracles. The floodable length work already has the sectional buoyancy.
+- Seakeeping beyond heave and pitch: roll with Ikeda damping, oblique seas, and added resistance in waves
+  (Gerritsma and Beukelman) from the motions SeaCraft already computes.
+- Builder: internal framing (bulkheads, frames, stringers) with egg-crate notches and nesting for CNC cutting,
+  then metal plate expansion and strip planking.
+- Design-space sweeps and Pareto tables on the command line and over MCP, taking `optimize.rs` past one objective.
+- Python bindings, once the library API is meant to be stable (see M5).
+- Rhino `.3dm` and STEP exchange; openNURBS's licence needs checking first.
+- Constrained auto-fairing and fitting developable surfaces, never moving a point the user did not ask to move.
+- More small-craft resistance methods: van Oortmerssen, Fung, Blount and Fox.
+- Full multihull support (see Known limits: a catamaran's stations show one demihull).
+- A teaching mode for classes and labs.
+- Planing: porpoising and spray.
+- IMO second-generation intact stability criteria.
+- Probabilistic SOLAS damage stability.
+- Grain heeling moments.
+- Manoeuvring.
+- A concept weight budget beyond the lightship items in `loading.rs`.
+- Gross tonnage.
+
 ## Gap review
 
 | Area | Today | Missing |
 | --- | --- | --- |
 | Validation | Closed-form cases and project scripts (`docs/oracles.md`) | Comparison with tank tests, trials and approved software |
-| Intact stability | Free-trim GZ, IMO A.749, IS Code weather criterion | Other criteria sets, stability booklet output |
+| Intact stability | Free-trim GZ, IMO A.749, IS Code weather criterion | Other criteria sets, stability booklet output (M8) |
 | Damage | Deterministic lost buoyancy; floodable length in the window, the report, the command line and over MCP | Probabilistic SOLAS |
-| Resistance | Holtrop-Mennen, Michell, Savitsky, within each method's range | Appendage detail, sailing yacht performance |
+| Resistance | Holtrop-Mennen, Michell, Savitsky, within each method's range | Propeller and engine (M9), appendage detail and sailing yacht performance (M10) |
 | Wave pattern | Far-field thin-ship (Michell) waves, checked against Kelvin's asymptotics | A measured wave cut to compare with, the wave profile on the hull, heel and trim |
 | Small craft | None | ISO 12217-2 STIX (the formula is in a paid standard) |
-| Seakeeping | Strip theory, heave and pitch in head seas; compared with Wigley tank tests (`docs/oracles.md` §46) | 3D panel method, oblique seas, roll |
-| Modelling | Point edits alone, in groups or with followers; split face, insert edge, crease, layers | Edge picking, edge extrusion |
-| File formats | `.fef`, SVG, DXF, IGES, OBJ, STL, 3MF, PLY | FREE!ship's binary `.fbm`, VRML import |
-| GUI | Dark theme, four viewports, docks | Light theme, command palette, smooth 3D on large models |
+| Seakeeping | Strip theory, heave and pitch in head seas; compared with Wigley tank tests (`docs/oracles.md` §46) | 3D panel method (through Capytaine, M11), oblique seas, roll |
+| Modelling | Point edits alone, in groups or with followers; split face, insert edge, crease, layers | Edge picking, edge extrusion, a hull from offsets or drawings (M7) |
+| File formats | `.fef`, SVG, DXF, IGES, OBJ, STL, 3MF, PLY | FREE!ship's binary `.fbm` and VRML import (M4), offsets import (M7), solver cases (M11) |
+| GUI | Dark theme, four viewports, docks | Light theme, command palette, smooth 3D on large models, a browser build (M12) |
 
 ## Known limits
 
