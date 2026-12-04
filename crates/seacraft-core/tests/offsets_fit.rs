@@ -482,6 +482,43 @@ fn a_station_without_its_section_is_refused() {
     }
 }
 
+/// A station in an overhang, whose section lies above the table's top waterline and inside its
+/// first buttock (the yacht example's bow, x = 9.55), gives nothing between its keel and sheer
+/// because there is nothing the table could read there: it is fitted from its keel and sheer, with
+/// the sparse warning, not refused as a station with blank cells.
+#[test]
+fn an_overhang_station_above_every_waterline_is_fitted() {
+    let mut table = wigley_table(&steps(0.0, L, 1.0), &steps(0.125, 0.75, 0.125), false);
+    let x = 9.5;
+    table.stations.insert(
+        10,
+        StationOffsets {
+            x,
+            keel_z: 0.8,
+            sheer_z: D,
+            sheer_half_breadth: Some(wigley_y(x, D)),
+            half_breadths: vec![],
+            buttocks: vec![],
+            chines: vec![],
+        },
+    );
+    let (_, r) = fit(&table, &FitOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| matches!(w, FitWarning::SparseStation { x, .. } if *x == 9.5)),
+        "{:?}",
+        r.warnings
+    );
+    // The same station with a waterline the table reads elsewhere between its keel and sheer
+    // has a blank cell: refused.
+    table.stations[0].half_breadths.push((0.9, 0.0));
+    let Err(e) = fit(&table, &FitOptions::default()) else {
+        panic!("a blank cell at a waterline the table reads is refused");
+    };
+    assert!(e.contains("x = 9.500"), "{e}");
+}
+
 /// Chines that meet (two at one point, one on the keel or at the sheer) are refused with the
 /// station, never a panic: meeting chines are the obvious stand-in for a chine that ends partway.
 #[test]

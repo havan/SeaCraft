@@ -242,10 +242,24 @@ pub fn fit(table: &OffsetsTable, opts: &FitOptions) -> Result<(Surface, FitRepor
     // Sections, keel to sheer, split at the chines; each piece a curve of its own.
     let beam = 2.0 * table.stations.iter().map(widest).fold(0.0, f64::max);
     let slip_m = (SLIP_SHARE_OF_BEAM * beam).max(SLIP_MIN_M);
+    // The lines the table reads somewhere: a station blank on one of them between its keel and
+    // sheer has a cell missing.
+    let lines = TableLines {
+        waterlines: table
+            .stations
+            .iter()
+            .flat_map(|s| s.half_breadths.iter().map(|r| r.0))
+            .collect(),
+        buttocks: table
+            .stations
+            .iter()
+            .flat_map(|s| s.buttocks.iter().map(|r| r.0))
+            .collect(),
+    };
     let mut disagreements = Vec::new();
     let mut pieces: Vec<Vec<Vec<Yz>>> = Vec::with_capacity(n);
     for (i, st) in table.stations.iter().enumerate() {
-        let section = section_pieces(st, collapsed(i), slip_m, &mut disagreements)?;
+        let section = section_pieces(st, collapsed(i), &lines, slip_m, &mut disagreements)?;
         pieces.push(section.iter().map(|p| smooth(p)).collect());
     }
     let faces = allocate_faces(&pieces, opts.rows - 1, &collapsed)?;
@@ -390,9 +404,16 @@ fn readings(st: &StationOffsets) -> Vec<Yz> {
 /// A station's readings in order around the section, keel first, checked for agreement, and
 /// split at its chines into pieces: keel to chine 1, ..., the last chine to the top. Neighbouring
 /// pieces share their chine point.
+/// The waterline heights (model `z`) and buttock offsets a table reads at any station.
+struct TableLines {
+    waterlines: Vec<f64>,
+    buttocks: Vec<f64>,
+}
+
 fn section_pieces(
     st: &StationOffsets,
     on_centreline: bool,
+    lines: &TableLines,
     slip_m: f64,
     warnings: &mut Vec<FitWarning>,
 ) -> Result<Vec<Vec<Yz>>, String> {
@@ -406,7 +427,16 @@ fn section_pieces(
                 "{at}: no half-breadth at the sheer (sheer_half_breadth, or sheer_hb in the wide layout); without it the hull would stop at the top reading"
             ));
         }
-        if readings(st).is_empty() {
+        // Nothing between keel and sheer is a blank row only where the table reads a line: a
+        // station above every waterline and inside every buttock (an overhang) has nothing to
+        // read, and its section is the line from keel to sheer, with the sparse warning.
+        let sheer_hb = st.sheer_half_breadth.unwrap_or(0.0);
+        let could_read = lines
+            .waterlines
+            .iter()
+            .any(|&z| z > st.keel_z && z < st.sheer_z)
+            || lines.buttocks.iter().any(|&y| y > 0.0 && y < sheer_hb);
+        if readings(st).is_empty() && could_read {
             return Err(format!(
                 "{at}: no half-breadths, buttocks or chines between the keel and the sheer; the section there would be invented"
             ));
