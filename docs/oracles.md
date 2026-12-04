@@ -2288,6 +2288,12 @@ $BWL = B$, $LWL = L$. The table is written by the test from the equation, never 
   warning, worst reading 6.51 mm (asserted: every disagreement between 1 and 10 mm, worst below 7 mm). A limit of
   1 mm, as first written, refuses this table; the limit is now 2 % of the beam with a 10 mm floor, and
   `fit_refuses_offsets_that_disagree` (0.1 m typed for about 0.3 m) is still refused.
+- `the_container_ship_fits_without_its_bulb_stations`: the container example's default table (21 stations, 6
+  waterlines, 4 buttocks, end stations) is refused at its forward end station, where the bulb's tip makes the
+  section two pieces; `resolve` leaves out that one waterline reading (half-breadth 1 mm at 12.67 m) and the rest
+  fits. Measured: worst reading 103 mm, mean 9.5 mm, volume at the converted design draft 0.893 % below the
+  example's (asserted: worst below 150 mm, volume within 1.5 %). Frozen SeaCraft output; the bulb itself is
+  smoothed over, which the dialog's preview shows.
 - `demo_default_table_round_trip`: the demo's table at the defaults `seacraft offsets` and the Offsets view use
   (21 stations, 6 waterlines, 4 buttocks, end stations), read back from the long CSV and from the wide one the
   view copies. Its top waterline is the sheer height, written to 4 decimals, so it lies 0.03 mm above the sheer;

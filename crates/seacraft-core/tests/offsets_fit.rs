@@ -4,7 +4,9 @@
 
 use seacraft_core::hydro::{Hull, HydroOptions, Hydrostatics};
 use seacraft_core::math::Vec3;
-use seacraft_core::offsets_fit::{fit, FitOptions, FitWarning};
+use seacraft_core::offsets_fit::{
+    fit, issues, leave_out, resolve, FitOptions, FitWarning, LeaveOut,
+};
 use seacraft_core::offsets_import::{OffsetsTable, StationOffsets};
 use seacraft_core::Surface;
 
@@ -482,6 +484,91 @@ fn a_station_without_its_section_is_refused() {
     }
 }
 
+/// A refusal that comes from one station is an issue with its remedy: a slip names the reading to
+/// leave out, and leaving it out lets the table fit through the rest.
+#[test]
+fn a_slip_is_an_issue_whose_reading_can_be_left_out() {
+    let mut table = wigley_table(&steps(0.0, L, 1.0), &steps(0.125, D, 0.125), false);
+    table.stations[2].half_breadths[3] = (0.5, 0.1);
+    let found = issues(&table, &FitOptions::default()).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].message.contains("2.000"), "{}", found[0].message);
+    assert_eq!(
+        found[0].leave_out,
+        LeaveOut::Reading {
+            x: 2.0,
+            y: 0.1,
+            z: 0.5
+        }
+    );
+    let fixed = leave_out(&table, &[found[0].leave_out.clone()]);
+    assert_eq!(
+        fixed.stations[2].half_breadths.len(),
+        table.stations[2].half_breadths.len() - 1
+    );
+    let (_, r) = fit(&fixed, &FitOptions::default()).unwrap();
+    assert!(r.worst_m < 0.002, "worst {}", r.worst_m);
+    // resolve does the same in one call.
+    let (resolved, applied) = resolve(&table, &FitOptions::default()).unwrap();
+    assert_eq!(applied.len(), 1);
+    assert_eq!(resolved, fixed);
+}
+
+/// A station the fit cannot read (blank cells where the table reads waterlines) can only be left
+/// out whole; a table with nothing wrong has no issues.
+#[test]
+fn a_blank_station_is_left_out_whole() {
+    let mut table = wigley_table(&steps(0.0, L, 1.0), &steps(0.125, D, 0.125), false);
+    assert!(issues(&table, &FitOptions::default()).unwrap().is_empty());
+    table.stations[4].half_breadths.clear();
+    let (resolved, applied) = resolve(&table, &FitOptions::default()).unwrap();
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0].leave_out, LeaveOut::Station { x: 4.0 });
+    assert_eq!(resolved.stations.len(), table.stations.len() - 1);
+    fit(&resolved, &FitOptions::default()).unwrap();
+}
+
+/// The container ship's bulbous bow makes its forward end station two pieces (the bulb's tip
+/// below, the stem above), which the fit cannot read: resolved, the tip's waterline reading is left
+/// out and the hull fits. Frozen SeaCraft output (`docs/oracles.md` §56).
+#[test]
+fn the_container_ship_fits_without_its_bulb_stations() {
+    use seacraft_core::examples::{build, Example};
+    use seacraft_core::offsets;
+    let (src, _) = build(Example::Container230m).unwrap();
+    let hull = Hull::new(&src, FitOptions::default().subdivision);
+    let wls = offsets::default_waterlines(&hull, 6);
+    let bts = offsets::default_buttocks(&hull, 4);
+    let table = offsets::table_of_offsets(&hull, 21, &wls, &bts);
+    let ends = offsets::end_stations(&hull, &wls, &bts);
+    let parsed = seacraft_core::offsets_import::parse(&offsets::csv_wide(&table, &ends)).unwrap();
+    assert!(
+        fit(&parsed, &FitOptions::default()).is_err(),
+        "the bulb is refused"
+    );
+    let (resolved, applied) = resolve(&parsed, &FitOptions::default()).unwrap();
+    println!(
+        "container: left out {:?}",
+        applied.iter().map(|i| &i.leave_out).collect::<Vec<_>>()
+    );
+    assert!(!applied.is_empty());
+    assert!(
+        applied.iter().all(|i| i.x > 200.0),
+        "only bow stations: {applied:?}"
+    );
+    let (s, r) = fit(&resolved, &FitOptions::default()).unwrap();
+    let t = src.settings.draft;
+    let (want, got) = (measure(&src, t), measure(&s, r.draft_from_table(t)));
+    println!(
+        "container: worst {:.4} mean {:.4} V {:+.3} %",
+        r.worst_m,
+        r.mean_m,
+        100.0 * (got.volume_m3 - want.volume_m3) / want.volume_m3
+    );
+    assert!(r.worst_m < 0.15, "worst {}", r.worst_m);
+    assert!(rel(got.volume_m3, want.volume_m3) < 0.015);
+}
+
 /// A table of keels and sheers alone, with no waterline, buttock or chine anywhere, is refused:
 /// every section would be invented.
 #[test]
@@ -540,7 +627,7 @@ fn a_box_widest_at_its_bottom_corner_is_read_in_order() {
             stem: vec![],
             stern: vec![],
         };
-        let (s, r) =
+        let (_, r) =
             fit(&table, &FitOptions::default()).unwrap_or_else(|e| panic!("buttock {bt}: {e}"));
         // Folded back, the bottom buttock pulls the hull 23 mm off the readings (0.30), or the
         // table is refused as a cell jutting out (0.20).

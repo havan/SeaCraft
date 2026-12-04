@@ -158,6 +158,96 @@ impl FitWarning {
     }
 }
 
+/// What to leave out of a table to get past one of its stations' refusals.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LeaveOut {
+    /// The whole station: the hull is drawn across it from its neighbours (an end station
+    /// left out shortens the hull to the next one).
+    Station { x: f64 },
+    /// One reading of the station, by its half-breadth `y` and height `z` (a waterline's or a
+    /// buttock's), as a typing slip is.
+    Reading { x: f64, y: f64, z: f64 },
+}
+
+/// A station the fit refuses, why, and what leaving out gets past it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FitIssue {
+    pub x: f64,
+    /// The refusal, as [`fit`] gives it.
+    pub message: String,
+    pub leave_out: LeaveOut,
+}
+
+/// Every station of `table` the fit refuses, each with its remedy; empty when it fits as it is.
+/// An error is a refusal of the table as a whole (too few stations, chines not given at every
+/// station, …), which no leaving out cures.
+pub fn issues(table: &OffsetsTable, opts: &FitOptions) -> Result<Vec<FitIssue>, String> {
+    match station_sections(table, opts) {
+        Ok(_) => Ok(Vec::new()),
+        Err(Refusal::Stations(found)) => Ok(found),
+        Err(Refusal::Table(m)) => Err(m),
+    }
+}
+
+/// `table` without what `leave` names. A station is matched by `x`, a reading by its station,
+/// half-breadth and height, all within 1e-9 m.
+pub fn leave_out(table: &OffsetsTable, leave: &[LeaveOut]) -> OffsetsTable {
+    let same = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let mut out = table.clone();
+    for l in leave {
+        match *l {
+            LeaveOut::Station { x } => out.stations.retain(|st| !same(st.x, x)),
+            LeaveOut::Reading { x, y, z } => {
+                for st in out.stations.iter_mut().filter(|st| same(st.x, x)) {
+                    st.half_breadths
+                        .retain(|&(rz, ry)| !(same(ry, y) && same(rz, z)));
+                    st.buttocks
+                        .retain(|&(ry, rz)| !(same(ry, y) && same(rz, z)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Leave out what the fit refuses until it refuses nothing: the issues found, round after
+/// round, each with the remedy applied. A station still refused after a reading of it was left
+/// out is left out whole. An error is a refusal of the table as a whole.
+pub fn resolve(
+    table: &OffsetsTable,
+    opts: &FitOptions,
+) -> Result<(OffsetsTable, Vec<FitIssue>), String> {
+    let mut current = table.clone();
+    let mut applied: Vec<FitIssue> = Vec::new();
+    // Each round leaves out at least a reading, so the table's readings bound the rounds.
+    let readings: usize = table
+        .stations
+        .iter()
+        .map(|s| s.half_breadths.len() + s.buttocks.len() + 1)
+        .sum();
+    for _ in 0..=readings {
+        let found = issues(&current, opts)?;
+        if found.is_empty() {
+            return Ok((current, applied));
+        }
+        for mut issue in found {
+            let again = applied.iter().any(|a| {
+                (a.x - issue.x).abs() < 1e-9 && matches!(a.leave_out, LeaveOut::Reading { .. })
+            });
+            let next = leave_out(&current, &[issue.leave_out.clone()]);
+            if again || next == current {
+                issue.leave_out = LeaveOut::Station { x: issue.x };
+                current = leave_out(&current, &[issue.leave_out.clone()]);
+            } else {
+                current = next;
+            }
+            applied.push(issue);
+        }
+    }
+    Err("the table still has stations the fit refuses after leaving out its problems".into())
+}
+
 /// Which kind of line a reading lies on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -218,23 +308,37 @@ const SAMPLES_PER_SPAN: usize = 32;
 /// A point of a section, `(y, z)`.
 type Yz = (f64, f64);
 
-/// Fit a symmetric half-model net to `table`. See the module documentation.
-pub fn fit(table: &OffsetsTable, opts: &FitOptions) -> Result<(Surface, FitReport), String> {
+/// Why [`station_sections`] refused: the table as a whole, or stations, each with its remedy.
+enum Refusal {
+    Table(String),
+    Stations(Vec<FitIssue>),
+}
+
+/// Every station's section, keel to sheer, split at the chines and smoothed, with the readings'
+/// disagreement warnings; or every station refused, not only the first.
+#[allow(clippy::type_complexity)]
+fn station_sections(
+    table: &OffsetsTable,
+    opts: &FitOptions,
+) -> Result<(Vec<Vec<Vec<Yz>>>, Vec<FitWarning>), Refusal> {
+    let table_err = |m: String| Refusal::Table(m);
     let n = table.stations.len();
     if n < 2 {
-        return Err("a table of offsets needs at least two stations".into());
+        return Err(table_err(
+            "a table of offsets needs at least two stations".into(),
+        ));
     }
     if opts.rows < 3 {
-        return Err("the fit needs at least 3 rows".into());
+        return Err(table_err("the fit needs at least 3 rows".into()));
     }
     if opts.rows > MAX_ROWS {
-        return Err(format!(
+        return Err(table_err(format!(
             "the fit takes at most {MAX_ROWS} rows (control points per station)"
-        ));
+        )));
     }
     let chines = table.stations[0].chines.len();
     if table.stations.iter().any(|s| s.chines.len() != chines) {
-        return Err("every station must give the same chines".into());
+        return Err(table_err("every station must give the same chines".into()));
     }
     let last = n - 1;
     let collapsed = |i: usize| (i == 0 || i == last) && widest(&table.stations[i]) <= END_WIDTH_M;
@@ -257,17 +361,51 @@ pub fn fit(table: &OffsetsTable, opts: &FitOptions) -> Result<(Surface, FitRepor
             .collect(),
     };
     if lines.waterlines.is_empty() && lines.buttocks.is_empty() && chines == 0 {
-        return Err(
+        return Err(table_err(
             "the table gives no waterlines, buttocks or chines, only keels and sheers: every section would be invented"
                 .into(),
-        );
+        ));
     }
     let mut disagreements = Vec::new();
     let mut pieces: Vec<Vec<Vec<Yz>>> = Vec::with_capacity(n);
+    let mut found = Vec::new();
     for (i, st) in table.stations.iter().enumerate() {
-        let section = section_pieces(st, collapsed(i), &lines, slip_m, &mut disagreements)?;
-        pieces.push(section.iter().map(|p| smooth(p)).collect());
+        let mut culprit = None;
+        match section_pieces(
+            st,
+            collapsed(i),
+            &lines,
+            slip_m,
+            &mut disagreements,
+            &mut culprit,
+        ) {
+            Ok(section) => pieces.push(section.iter().map(|p| smooth(p)).collect()),
+            Err(message) => found.push(FitIssue {
+                x: st.x,
+                message,
+                leave_out: match culprit {
+                    Some((y, z)) => LeaveOut::Reading { x: st.x, y, z },
+                    None => LeaveOut::Station { x: st.x },
+                },
+            }),
+        }
     }
+    if !found.is_empty() {
+        return Err(Refusal::Stations(found));
+    }
+    Ok((pieces, disagreements))
+}
+
+/// Fit a symmetric half-model net to `table`. See the module documentation.
+pub fn fit(table: &OffsetsTable, opts: &FitOptions) -> Result<(Surface, FitReport), String> {
+    let (pieces, disagreements) = station_sections(table, opts).map_err(|r| match r {
+        Refusal::Table(m) => m,
+        Refusal::Stations(found) => found[0].message.clone(),
+    })?;
+    let n = table.stations.len();
+    let chines = table.stations[0].chines.len();
+    let last = n - 1;
+    let collapsed = |i: usize| (i == 0 || i == last) && widest(&table.stations[i]) <= END_WIDTH_M;
     let faces = allocate_faces(&pieces, opts.rows - 1, &collapsed)?;
     // The row each chine lies on, the same at every station.
     let chine_rows: Vec<usize> = faces
@@ -422,6 +560,7 @@ fn section_pieces(
     lines: &TableLines,
     slip_m: f64,
     warnings: &mut Vec<FitWarning>,
+    culprit: &mut Option<Yz>,
 ) -> Result<Vec<Vec<Yz>>, String> {
     let at = format!("station x = {:.3}", st.x);
     if st.sheer_z <= st.keel_z {
@@ -540,8 +679,11 @@ fn section_pieces(
                 });
             }
         }
-        let last = merged.last().expect("the keel").0;
+        let (last, tag) = *merged.last().expect("the keel");
         if from_sheer(last) >= SAME_POINT_M {
+            if tag.is_none() {
+                *culprit = Some(last);
+            }
             return Err(format!(
                 "{at}: the reading y = {:.3} m at z = {:.3} m lies beyond the sheer: the section would turn back on itself; check the table (a section in two pieces, such as through a bulbous bow, is not supported)",
                 last.0, last.1
@@ -550,7 +692,7 @@ fn section_pieces(
     }
     let plain: Vec<Yz> = merged.iter().map(|(p, _)| *p).collect();
     if !on_centreline {
-        warnings.extend(check_agreement(st, &plain, &at, slip_m)?);
+        warnings.extend(check_agreement(st, &plain, &at, slip_m, culprit)?);
     }
     let mut pieces = vec![Vec::new()];
     let mut next = 0;
@@ -576,7 +718,7 @@ fn section_pieces(
         }
     }
     if !on_centreline {
-        check_outliers(&merged, &at, slip_m)?;
+        check_outliers(&merged, &at, slip_m, culprit)?;
     }
     Ok(pieces)
 }
@@ -643,6 +785,7 @@ fn check_agreement(
     pts: &[Yz],
     at: &str,
     slip_m: f64,
+    culprit: &mut Option<Yz>,
 ) -> Result<Vec<FitWarning>, String> {
     let mut found = Vec::new();
     let mut note = |line, at_m, reading_m, by_m| {
@@ -662,6 +805,7 @@ fn check_agreement(
                 note(Line::Waterline, z, y, out - y);
                 continue;
             }
+            *culprit = Some((y, z));
             return Err(format!(
                 "{at}: the waterline at {z:.3} m gives half-breadth {y:.3} m, but the other offsets put the hull out to {out:.3} m there; check the table (a section in two pieces, such as through a bulbous bow, is not supported)"
             ));
@@ -675,6 +819,7 @@ fn check_agreement(
                 note(Line::Buttock, y, z, z - low);
                 continue;
             }
+            *culprit = Some((y, z));
             return Err(format!(
                 "{at}: the buttock at {y:.3} m gives height {z:.3} m, but the other offsets put the hull down to {low:.3} m there; check the table (a section in two pieces, such as through a bulbous bow, is not supported)"
             ));
@@ -688,7 +833,12 @@ fn check_agreement(
 /// such as 4.8 typed for 0.48, which [`check_agreement`] does not see when it lies outside the hull
 /// with no reading beyond it; a corner of the section, even a right angle, lies off its chord by at
 /// most half the chord. The keel, the chines and the sheer end the pieces and are not judged.
-fn check_outliers(pts: &[(Yz, Option<usize>)], at: &str, slip_m: f64) -> Result<(), String> {
+fn check_outliers(
+    pts: &[(Yz, Option<usize>)],
+    at: &str,
+    slip_m: f64,
+    culprit: &mut Option<Yz>,
+) -> Result<(), String> {
     for k in 1..pts.len().saturating_sub(1) {
         if pts[k].1.is_some() {
             continue;
@@ -697,6 +847,7 @@ fn check_outliers(pts: &[(Yz, Option<usize>)], at: &str, slip_m: f64) -> Result<
         let chord = (b.0 - a.0).hypot(b.1 - a.1);
         let off = distance_to_segment((y, z), a, b);
         if off > slip_m && off > chord {
+            *culprit = Some((y, z));
             return Err(format!(
                 "{at}: the reading y = {y:.3} m at z = {z:.3} m juts {:.0} mm out of the section its neighbours draw; check the table",
                 off * 1000.0
