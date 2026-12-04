@@ -454,7 +454,7 @@ fn section_pieces(
         let last = merged.last().expect("the keel").0;
         if (last.0 - sheer.0).hypot(last.1 - sheer.1) >= SAME_POINT_M {
             return Err(format!(
-                "{at}: the reading y = {:.3} m at z = {:.3} m lies beyond the sheer: the section would turn back on itself; check the table",
+                "{at}: the reading y = {:.3} m at z = {:.3} m lies beyond the sheer: the section would turn back on itself; check the table (a section in two pieces, such as through a bulbous bow, is not supported)",
                 last.0, last.1
             ));
         }
@@ -574,7 +574,7 @@ fn check_agreement(
                 continue;
             }
             return Err(format!(
-                "{at}: the waterline at {z:.3} m gives half-breadth {y:.3} m, but the other offsets put the hull out to {out:.3} m there; check the table"
+                "{at}: the waterline at {z:.3} m gives half-breadth {y:.3} m, but the other offsets put the hull out to {out:.3} m there; check the table (a section in two pieces, such as through a bulbous bow, is not supported)"
             ));
         }
     }
@@ -587,7 +587,7 @@ fn check_agreement(
                 continue;
             }
             return Err(format!(
-                "{at}: the buttock at {y:.3} m gives height {z:.3} m, but the other offsets put the hull down to {low:.3} m there; check the table"
+                "{at}: the buttock at {y:.3} m gives height {z:.3} m, but the other offsets put the hull down to {low:.3} m there; check the table (a section in two pieces, such as through a bulbous bow, is not supported)"
             ));
         }
     }
