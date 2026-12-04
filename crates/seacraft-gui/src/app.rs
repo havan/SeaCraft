@@ -576,10 +576,19 @@ struct ModelState {
     saved_state: Option<(String, Project)>,
 }
 
+/// A hull fitted to a table of offsets, as the window's import job returns it.
+struct ImportedOffsets {
+    surface: Surface,
+    report: seacraft_core::offsets_fit::FitReport,
+    stations: usize,
+}
+
 /// Which file dialog is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DialogKind {
     Open,
+    /// File > New > From a table of offsets: a CSV to fit a hull to.
+    ImportOffsets,
     SaveAs,
     Export(ExportKind),
     /// The HTML design report, written with the project's report settings.
@@ -603,6 +612,8 @@ enum PendingAction {
     /// The New design dialog on *Example*.
     NewExample,
     Open,
+    /// File > New > From a table of offsets.
+    ImportOffsets,
     /// File > Open recent (the path waits in `App::pending_recent`).
     OpenRecent,
     Quit,
@@ -1195,6 +1206,8 @@ pub struct App {
     start_rects: Option<crate::new_design::StartRects>,
     /// A design report being written on a worker thread, and its path.
     report_job: Option<(PathBuf, Job<()>)>,
+    /// File > New > From a table of offsets: the table's path and the fit running off the window.
+    import_job: Option<(PathBuf, Job<ImportedOffsets>)>,
     /// A wave-pattern image being encoded and written.
     wave_image_job: Option<(PathBuf, Job<()>)>,
     /// The File > Builder templates window is open.
@@ -1603,6 +1616,7 @@ impl App {
             project_settings: None,
             start_rects: None,
             report_job: None,
+            import_job: None,
             wave_image_job: None,
             show_templates: false,
             templates_params: crate::commands::TemplatesParams::default(),
@@ -2573,6 +2587,7 @@ impl App {
         self.finish_project_edit_frame(ui.ctx());
         self.messages_window(ui);
         self.poll_report(ui.ctx());
+        self.poll_import(ui.ctx());
         self.poll_wave_image(ui.ctx());
         self.intercept_close(ui.ctx());
         self.pending_window(ui);
@@ -2814,6 +2829,17 @@ impl App {
                             .clicked()
                         {
                             self.request(PendingAction::NewDemo);
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                self.import_job.is_none(),
+                                egui::Button::new(tr.s(Key::MenuFileNewOffsets)),
+                            )
+                            .on_hover_text(tr.s(Key::MenuFileNewOffsetsTip))
+                            .clicked()
+                        {
+                            self.request(PendingAction::ImportOffsets);
                             ui.close();
                         }
                     });
@@ -3565,6 +3591,7 @@ impl App {
             PendingAction::NewDesign => self.open_new_design(),
             PendingAction::NewExample => self.open_new_design_on_example(),
             PendingAction::Open => self.open_dialog(DialogKind::Open),
+            PendingAction::ImportOffsets => self.open_dialog(DialogKind::ImportOffsets),
             PendingAction::OpenRecent => {
                 if let Some(path) = self.pending_recent.take() {
                     self.load(path);
@@ -3608,6 +3635,7 @@ impl App {
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_else(|| demo.to_string_lossy().to_string())
             }
+            DialogKind::ImportOffsets => dir.join("offsets.csv").to_string_lossy().to_string(),
             DialogKind::SaveAs => dir
                 .join(format!("{clean}.fef"))
                 .to_string_lossy()
@@ -4042,6 +4070,7 @@ impl App {
         let tr = self.tr();
         let title = match dialog.kind {
             DialogKind::Open => tr.s(Key::DialogOpenFef),
+            DialogKind::ImportOffsets => tr.s(Key::DialogImportOffsets),
             DialogKind::SaveAs => tr.s(Key::DialogSaveAs),
             DialogKind::Export(k) => k.label_tr(tr),
             DialogKind::Report => tr.s(Key::DialogDesignReport),
@@ -4080,6 +4109,7 @@ impl App {
                 ui.separator();
                 let wanted = match dialog.kind {
                     DialogKind::Open | DialogKind::SaveAs => ".fef".to_owned(),
+                    DialogKind::ImportOffsets => ".csv".to_owned(),
                     DialogKind::Export(k) => format!(".{}", k.extension()),
                     DialogKind::Report => ".html".to_owned(),
                     DialogKind::Templates | DialogKind::Panels => ".pdf".to_owned(),
@@ -4139,6 +4169,7 @@ impl App {
                 let tr = self.tr();
                 self.open_model(&path).map_err(|e| e.render(tr))
             }
+            DialogKind::ImportOffsets => self.start_import_offsets(&path),
             DialogKind::SaveAs => self.write_model(&path),
             DialogKind::Export(kind) => self.write_export(kind, &path),
             DialogKind::Report => self.start_report(&path),
@@ -7287,6 +7318,134 @@ impl App {
         });
         self.report_job = Some((path, job));
         Ok(())
+    }
+
+    /// Read the table at `path` and start fitting a hull to it off the window thread. A file that
+    /// cannot be read or parsed is the dialog's error (it stays open on it).
+    fn start_import_offsets(&mut self, path: &std::path::Path) -> Result<(), String> {
+        use seacraft_core::i18n::Key;
+        let tr = self.tr();
+        let read = std::fs::read_to_string(path)
+            .map_err(|e| {
+                tr.fmt(
+                    Key::LogCannotRead,
+                    &[
+                        ("path", &path.display().to_string()),
+                        ("error", &e.to_string()),
+                    ],
+                )
+            })
+            .and_then(|text| {
+                seacraft_core::offsets_import::parse(&text)
+                    .map_err(|e| format!("{}: {e}", path.display()))
+            });
+        let table = match read {
+            Ok(table) => table,
+            Err(msg) => {
+                self.log(Level::Error, msg.clone());
+                return Err(msg);
+            }
+        };
+        let opts = seacraft_core::offsets_fit::FitOptions {
+            subdivision: seacraft_core::SubdivisionOptions {
+                level: self.subdivision_level(),
+                mode: self.subdivision_mode(),
+            },
+            ..Default::default()
+        };
+        self.set_status(tr.fmt(
+            Key::StatusImportFitting,
+            &[("path", &path.display().to_string())],
+        ));
+        let stations = table.stations.len();
+        let job = Job::spawn(self.revision, move || {
+            let (surface, report) = seacraft_core::offsets_fit::fit(&table, &opts)?;
+            Ok(ImportedOffsets {
+                surface,
+                report,
+                stations,
+            })
+        });
+        self.import_job = Some((path.to_path_buf(), job));
+        Ok(())
+    }
+
+    /// Whether a table of offsets is being fitted (test hook).
+    pub fn import_running(&self) -> bool {
+        self.import_job.is_some()
+    }
+
+    /// File > New > From a table of offsets, as the menu asks for it (tests and scripts).
+    pub fn request_import_offsets(&mut self) {
+        self.request(PendingAction::ImportOffsets);
+    }
+
+    /// Install a finished fit as the model, unless the model changed while it ran: the fit then
+    /// replaces nothing, and the log says so.
+    fn poll_import(&mut self, ctx: &egui::Context) {
+        let Some((path, job)) = &self.import_job else {
+            return;
+        };
+        use seacraft_core::i18n::Key;
+        let tr = self.tr();
+        let path = path.display().to_string();
+        let stale = job.revision() != self.revision;
+        match job.poll() {
+            crate::jobs::Poll::Running => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+            crate::jobs::Poll::Failed(e) => {
+                self.log(
+                    Level::Error,
+                    tr.fmt(
+                        Key::LogImportOffsetsFailed,
+                        &[("path", &path), ("error", &e)],
+                    ),
+                );
+            }
+            crate::jobs::Poll::Done(_) if stale => {
+                self.log(
+                    Level::Warning,
+                    tr.fmt(Key::LogImportOffsetsStale, &[("path", &path)]),
+                );
+            }
+            crate::jobs::Poll::Done(done) => {
+                let ImportedOffsets {
+                    mut surface,
+                    report,
+                    stations,
+                } = done;
+                if let Some(stem) = std::path::Path::new(&path).file_stem() {
+                    surface.settings.name = stem.to_string_lossy().into_owned();
+                }
+                let result = crate::commands::install_imported(self, surface, report);
+                for w in &result.report.warnings {
+                    match w {
+                        seacraft_core::offsets_fit::FitWarning::SparseStation { x, points } => self
+                            .log(
+                                Level::Warning,
+                                tr.fmt(
+                                    Key::LogImportOffsetsSparse,
+                                    &[("x", &format!("{x:.3}")), ("points", &points.to_string())],
+                                ),
+                            ),
+                    }
+                }
+                self.log(
+                    Level::Info,
+                    tr.fmt(
+                        Key::StatusImportedOffsets,
+                        &[
+                            ("stations", &stations.to_string()),
+                            ("worst", &format!("{:.2}", result.report.worst_m * 1000.0)),
+                            ("mean", &format!("{:.2}", result.report.mean_m * 1000.0)),
+                        ],
+                    ),
+                );
+            }
+        }
+        self.import_job = None;
     }
 
     /// Collect a finished report job, if any.

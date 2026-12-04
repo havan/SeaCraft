@@ -1,0 +1,171 @@
+//! File ▸ New ▸ From a table of offsets…, driven headlessly: the dialog takes a path, the fit runs
+//! off the window thread, and the fitted hull becomes the model.
+
+use egui::accesskit::Role;
+use seacraft_gui::App;
+
+const BOX_TABLE: &str = "station_x,keel,sheer,sheer_hb,wl:0.25,wl:0.5,wl:0.75
+0,0,1,0.5,0.4,0.48,0.5
+1,0,1,0.5,0.4,0.48,0.5
+2,0,1,0.5,0.4,0.48,0.5
+";
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "seacraft-gui-offsets-import-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(name)
+}
+
+struct Window {
+    ctx: egui::Context,
+    app: App,
+    widgets: Vec<(Role, String, egui::Rect)>,
+}
+
+impl Window {
+    fn new(app: App) -> Self {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut w = Self {
+            ctx,
+            app,
+            widgets: Vec::new(),
+        };
+        w.frame(vec![]);
+        w.frame(vec![]);
+        w
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1000.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(input, |ui| app.draw(ui));
+        out.textures_delta.clear();
+        self.widgets = out
+            .platform_output
+            .accesskit_update
+            .map(|update| {
+                update
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, node)| {
+                        let b = node.bounds()?;
+                        let rect = egui::Rect::from_min_max(
+                            egui::pos2(b.x0 as f32, b.y0 as f32),
+                            egui::pos2(b.x1 as f32, b.y1 as f32),
+                        );
+                        Some((node.role(), node.label().unwrap_or("").to_owned(), rect))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    fn click(&mut self, label: &str) {
+        self.frame(vec![]);
+        let rect = self
+            .widgets
+            .iter()
+            .find(|(r, l, _)| *r == Role::Button && l == label)
+            .map(|(_, _, rect)| *rect)
+            .unwrap_or_else(|| panic!("no `{label}` button"));
+        let pos = rect.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        self.frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+        self.frame(vec![button(false)]);
+    }
+
+    /// Open the dialog, type `path` and accept it.
+    fn import(&mut self, path: &std::path::Path) {
+        self.app.request_import_offsets();
+        // The dialog's first frame is an invisible sizing pass.
+        self.frame(vec![]);
+        self.frame(vec![]);
+        assert!(self.app.dialog_open(), "the import asks for a file");
+        self.app.set_dialog_path(&path.to_string_lossy());
+        self.click("OK");
+    }
+
+    /// Frames until the fit's job has finished, or a time limit.
+    fn wait_for_model(&mut self) {
+        for _ in 0..500 {
+            if self.app.surface().is_some() && !self.app.import_running() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            self.frame(vec![]);
+        }
+        panic!("the fit did not finish: {}", self.app.status());
+    }
+}
+
+#[test]
+fn importing_a_table_of_offsets_installs_the_fitted_hull() {
+    let path = scratch("box.csv");
+    std::fs::write(&path, BOX_TABLE).unwrap();
+    let mut w = Window::new(App::headless_empty());
+    w.import(&path);
+    assert!(
+        !w.app.dialog_open(),
+        "the dialog closes once the table is read"
+    );
+    w.wait_for_model();
+    let s = w.app.surface().expect("a model");
+    assert!(s.points.len() > 20, "a fitted net");
+    assert!(
+        w.app.status().contains("mm"),
+        "the status says how close the hull is: {}",
+        w.app.status()
+    );
+}
+
+/// A file the reader refuses keeps the dialog open, with the line it could not read.
+#[test]
+fn a_bad_table_keeps_the_dialog_open_with_its_line() {
+    let path = scratch("bad.csv");
+    std::fs::write(&path, "kind,station_x,ordinate,value\nfoo,1,,2\n").unwrap();
+    let mut w = Window::new(App::headless_empty());
+    w.import(&path);
+    w.frame(vec![]);
+    assert!(w.app.dialog_open(), "the dialog stays open");
+    assert!(
+        w.app.status().contains("line 2"),
+        "the error, also logged, names the line: {}",
+        w.app.status()
+    );
+    assert!(w.app.surface().is_none());
+}
+
+/// A fit that finishes after the model changed replaces nothing: the newer model stays, and the
+/// log says why.
+#[test]
+fn a_fit_overtaken_by_another_model_is_dropped() {
+    let path = scratch("box-stale.csv");
+    std::fs::write(&path, BOX_TABLE).unwrap();
+    let mut w = Window::new(App::headless_empty());
+    w.import(&path);
+    assert!(w.app.import_running(), "the fit runs off the window");
+    w.app.load_demo();
+    w.wait_for_model();
+    assert_eq!(w.app.surface().unwrap().settings.name, "SeaCraft 12");
+    assert!(
+        w.app.status().contains("not installed"),
+        "{}",
+        w.app.status()
+    );
+}
