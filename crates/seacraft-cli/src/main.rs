@@ -15,7 +15,7 @@ use seacraft_core::{
     lackenby, linesplan, loading,
     math::Vec3,
     mesh::Surface,
-    michell, offsets,
+    michell, offsets, offsets_fit, offsets_import,
     parametric::{self, HullKind, HullSpec},
     planing, project, raster, resistance, table, topology, transform, trimopt,
 };
@@ -49,6 +49,8 @@ enum Command {
     Example(ExampleArgs),
     /// Generate a parametric hull control net from principal dimensions
     Generate(GenerateArgs),
+    /// Fit a hull to a table of offsets (CSV, long or wide)
+    ImportOffsets(ImportOffsetsArgs),
     /// Summarise a model
     Info(InfoArgs),
     /// Hydrostatics for one floating condition
@@ -252,6 +254,28 @@ struct GenerateArgs {
     #[arg(short, long, default_value = "generated.fef")]
     output: PathBuf,
     /// Emit the generation report as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct ImportOffsetsArgs {
+    /// Table of offsets: the long CSV `seacraft offsets --csv` writes, or the wide layout typed
+    /// from a printed table (a row per station; `wl:<height>`, `bt:<offset>`, `ch<n>:y`/`ch<n>:z`
+    /// columns)
+    table: PathBuf,
+    /// Output .fef path
+    #[arg(short, long, default_value = "imported.fef")]
+    output: PathBuf,
+    /// Control points per station, keel to sheer
+    #[arg(long, default_value_t = 16)]
+    rows: usize,
+    /// Design draft above the keel in metres, saved in the model
+    #[arg(long)]
+    draft: Option<f64>,
+    #[command(flatten)]
+    subdiv: SubdivArgsCli,
+    /// Emit the fit report as JSON
     #[arg(long)]
     json: bool,
 }
@@ -1802,6 +1826,7 @@ fn run() -> Result<()> {
         Command::Demo(a) => cmd_demo(a, tr),
         Command::Example(a) => cmd_example(a, tr),
         Command::Generate(a) => cmd_generate(a, tr),
+        Command::ImportOffsets(a) => cmd_import_offsets(a, tr),
         Command::Info(a) => cmd_info(a, tr),
         Command::Hydro(a) => cmd_hydro(a, tr),
         Command::Export(a) => cmd_export(a, tr),
@@ -1946,6 +1971,86 @@ fn write_example(kind: seacraft_core::examples::Example, out: &Path, tr: Tr) -> 
             ]
         )
     );
+    Ok(())
+}
+
+fn cmd_import_offsets(a: ImportOffsetsArgs, tr: Tr) -> Result<()> {
+    let text = std::fs::read_to_string(&a.table)
+        .with_context(|| format!("cannot read {}", a.table.display()))?;
+    let table =
+        offsets_import::parse(&text).map_err(|e| anyhow::anyhow!("{}: {e}", a.table.display()))?;
+    let opts = offsets_fit::FitOptions {
+        rows: a.rows,
+        subdivision: SubdivisionOptions {
+            level: a.subdiv.level,
+            mode: a.subdiv.mode.into(),
+        },
+        ..offsets_fit::FitOptions::default()
+    };
+    let (mut surface, report) = offsets_fit::fit(&table, &opts).map_err(anyhow::Error::msg)?;
+    if let Some(draft) = a.draft {
+        surface.settings.draft = draft;
+    }
+    seacraft_core::io::write_atomic(&a.output, fef::write(&surface))
+        .with_context(|| format!("cannot write {}", a.output.display()))?;
+    let path = a.output.display().to_string();
+
+    if a.json {
+        let mut v = serde_json::to_value(&report)?;
+        v["output"] = serde_json::Value::String(path.clone());
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        eprintln!("{}", tr.fmt(Key::CliCommonWrote, &[("path", &path)]));
+        return Ok(());
+    }
+    println!(
+        "{}",
+        tr.fmt(
+            Key::CliImportOffsetsHeading,
+            &[
+                ("stations", &table.stations.len().to_string()),
+                ("path", &path)
+            ]
+        )
+    );
+    println!("{}", tr.s(Key::CliImportOffsetsCols));
+    for st in &report.stations {
+        if st.points == 0 {
+            println!("  {:>10.3}  {:>8}  {:>11}  {:>11}", st.x, "-", "-", "-");
+        } else {
+            println!(
+                "  {:>10.3}  {:>8}  {:>11.2}  {:>11.2}",
+                st.x,
+                st.points,
+                st.worst_m * 1000.0,
+                st.mean_m * 1000.0
+            );
+        }
+    }
+    println!(
+        "{}",
+        tr.fmt(
+            Key::CliImportOffsetsSummary,
+            &[
+                ("worst", &format!("{:.2}", report.worst_m * 1000.0)),
+                ("mean", &format!("{:.2}", report.mean_m * 1000.0)),
+                ("passes", &report.passes.to_string()),
+            ]
+        )
+    );
+    for w in &report.warnings {
+        match w {
+            offsets_fit::FitWarning::SparseStation { x, points } => eprintln!(
+                "{}",
+                tr.fmt(
+                    Key::CliImportOffsetsSparse,
+                    &[("x", &format!("{x:.3}")), ("points", &points.to_string())]
+                )
+            ),
+        }
+    }
+    if a.draft.is_none() {
+        eprintln!("{}", tr.s(Key::CliImportOffsetsNoDraft));
+    }
     Ok(())
 }
 
