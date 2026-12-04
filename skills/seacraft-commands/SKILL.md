@@ -65,6 +65,13 @@ MCP. See `docs/architecture.md`.
   `connected_preset`, `connected_reach_m`), which changes what a person's drag does and nothing about an agent's
   moves.
 
+* **A hull from a table of offsets (`model.import_offsets`, MCP `import_offsets`, `seacraft import-offsets`,
+  File ▸ New ▸ From a table of offsets…)**: `offsets_import::parse` reads the long CSV `seacraft offsets --csv`
+  writes or the wide layout typed from a printed table; `offsets_fit::fit` builds the net and corrects it until
+  each control point's refined vertex lands on the table, then measures each reading's distance to the fitted
+  refined section. Every front end reports that distance; it is the only claim the fit makes. Hard chines must run
+  the whole length; a transom is a station at one `x`.
+
 * **Floodable length (`damage.floodable`, MCP `floodable_length`, `seacraft floodable`, the window's view, the
   report section)**: the layout (loading, permeabilities, margin line, factor, bulkheads) lives in the project
   file as `floodable`, and every front end starts from it: an argument given replaces its saved value, omitted or

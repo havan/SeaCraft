@@ -840,6 +840,7 @@ impl McpServer {
             "hull_info" => Ok(self.hull_info()),
             "load_hull" => self.load_hull(a),
             "generate_hull" => self.generate_hull(a),
+            "import_offsets" => self.import_offsets(a),
             "example" => self.load_example(a),
             "save_hull" => self.save_hull(a),
             "project_get" => self.project_get(a),
@@ -1029,6 +1030,45 @@ impl McpServer {
             );
         }
         Ok(info)
+    }
+
+    fn import_offsets(&mut self, a: &Map<String, Value>) -> Result<Value, String> {
+        let csv = match (str_arg(a, "csv"), str_arg(a, "path")) {
+            (Some(csv), _) if !csv.trim().is_empty() => csv.to_string(),
+            (_, Some(path)) if !path.trim().is_empty() => {
+                std::fs::read_to_string(path).map_err(|e| format!("import_offsets: {path}: {e}"))?
+            }
+            _ => return Err("import_offsets: give `csv` (the table's text) or `path`".into()),
+        };
+        let table = seacraft_core::offsets_import::parse(&csv)
+            .map_err(|e| format!("import_offsets: {e}"))?;
+        let mut opts = seacraft_core::offsets_fit::FitOptions {
+            subdivision: self.opts.subdivision,
+            ..Default::default()
+        };
+        if let Some(rows) = usize_arg(a, "rows") {
+            opts.rows = rows;
+        }
+        let (mut surface, report) = seacraft_core::offsets_fit::fit(&table, &opts)
+            .map_err(|e| format!("import_offsets: {e}"))?;
+        if let Some(draft) = number_arg(a, "draft") {
+            surface.settings.draft = draft;
+        }
+        self.surface = surface;
+        self.opts =
+            HydroOptions::from_surface(&self.surface, seascape_subdiv(self.opts.subdivision.level));
+        self.source = None;
+        self.project = seacraft_core::project::Project::default();
+        self.project_error = None;
+        self.adopt_project_kg();
+
+        let mut out = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("points".into(), json!(self.surface.points.len()));
+            obj.insert("faces".into(), json!(self.surface.faces.len()));
+            obj.insert("layers".into(), json!(self.surface.layers.len()));
+        }
+        Ok(out)
     }
 
     fn generate_hull(&mut self, a: &Map<String, Value>) -> Result<Value, String> {
@@ -3324,6 +3364,29 @@ pub fn tool_definitions() -> Vec<Value> {
             Effect::Replaces,
         ),
         tool(
+            "import_offsets",
+            "Fit a hull to a table of offsets",
+            "Replace the model with a symmetric half-model fitted to a table of offsets: the long CSV \
+             `seacraft offsets --csv` writes (`kind,station_x,ordinate,value`), or the wide layout typed from a \
+             printed table (optional `baseline,<m>` and `units,<m|mm|ft|ft-in-8>` rows, then a header \
+             `station_x,keel,sheer,sheer_hb,wl:<height>,...,bt:<offset>,...,ch<n>:y,ch<n>:z` and a row per \
+             station; `stem` and `stern` rows give the end profiles; `-` or empty means not reached). Give the \
+             table's text as `csv` or a file `path`. Hard chines must run the whole length. Returns the fit \
+             report: per station the worst and mean distance (m) from each reading to the fitted refined \
+             section, overall `worst_m` and `mean_m`, and warnings. The hull is within that distance of the \
+             table, nothing more is checked.",
+            obj(
+                json!({
+                    "csv": {"type": "string", "description": "The table's text (CSV, long or wide layout)"},
+                    "path": {"type": "string", "description": "A CSV file holding the table (when `csv` is not given)"},
+                    "rows": integer("Control points per station, keel to sheer (default 16)"),
+                    "draft": number("Design draft above the keel in metres, saved in the model"),
+                }),
+                &[],
+            ),
+            Effect::Replaces,
+        ),
+        tool(
             "example",
             "Load an example hull",
             "Replace the model and the project with a ready-made example hull and its design sidecar: the \
@@ -4452,6 +4515,7 @@ impl Remote {
                 None => Err("load_hull: give `path` or `demo: true`".to_string()),
             },
             "generate_hull" => self.request("model.generate", Value::Object(a.clone())),
+            "import_offsets" => self.request("model.import_offsets", Value::Object(a.clone())),
             "example" => match str_arg(a, "name") {
                 Some(name) => self.request("model.example", json!({"name": name})),
                 None => Err("example: give `name`".to_string()),
@@ -5105,6 +5169,7 @@ mod tests {
                 "hull_info",
                 "load_hull",
                 "generate_hull",
+                "import_offsets",
                 "example",
                 "save_hull",
                 "project_get",
@@ -6120,6 +6185,27 @@ mod tests {
             "optimize_hull",
             json!({"speed_kn": 8.0, "vars": ["wibble"]}),
         );
+    }
+
+    /// `import_offsets` replaces the session model with a hull fitted to the table.
+    #[test]
+    fn import_offsets_then_hydro_works() {
+        let mut s = McpServer::new();
+        let csv = "station_x,keel,sheer,sheer_hb,wl:0.25,wl:0.5,wl:0.75
+0,0,1,0.5,0.4,0.48,0.5
+1,0,1,0.5,0.4,0.48,0.5
+2,0,1,0.5,0.4,0.48,0.5
+";
+        let r = ok(
+            &mut s,
+            1,
+            "import_offsets",
+            json!({"csv": csv, "draft": 0.5}),
+        );
+        assert!(r["worst_m"].as_f64().is_some(), "{r}");
+        assert!(r["points"].as_u64().unwrap_or(0) > 0, "{r}");
+        let h = ok(&mut s, 2, "hydro_compute", json!({}));
+        assert!(h["volume_m3"].as_f64().unwrap_or(0.0) > 0.5, "{h}");
     }
 
     #[test]

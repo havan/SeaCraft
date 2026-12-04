@@ -2018,6 +2018,34 @@ fn handle_inner(
             }
             reply(commands::generate(app, &spec)?)
         }
+        "model.import_offsets" => {
+            let csv = match (text(p, "csv")?, text(p, "path")?) {
+                (Some(csv), _) if !csv.trim().is_empty() => csv.to_string(),
+                (_, Some(path)) if !path.trim().is_empty() => {
+                    let validated =
+                        app.check_control_read_path(std::path::Path::new(path.trim()))?;
+                    std::fs::read_to_string(&validated)
+                        .map_err(|e| format!("{}: {e}", validated.display()))?
+                }
+                _ => return Err("give `csv` (the table's text) or `path`".into()),
+            };
+            let table = seacraft_core::offsets_import::parse(&csv)?;
+            let mut opts = seacraft_core::offsets_fit::FitOptions::default();
+            if let Some(rows) = index_at(p, "rows", 201)? {
+                opts.rows = rows;
+            }
+            opts.subdivision.level = level_arg(p)?.unwrap_or_else(|| app.subdivision_level());
+            opts.subdivision.mode = match text(p, "mode")? {
+                None => app.subdivision_mode(),
+                Some("loop") => SubdivisionMode::Loop,
+                Some("cc" | "catmull-clark") => SubdivisionMode::CatmullClark,
+                Some(other) => {
+                    return Err(format!("`mode` must be \"loop\" or \"cc\", not `{other}`"))
+                }
+            };
+            let draft = number(p, "draft")?;
+            reply(commands::import_offsets(app, &table, &opts, draft)?)
+        }
         "model.open" => {
             let path = text(p, "path")?
                 .filter(|s| !s.trim().is_empty())
@@ -3671,6 +3699,38 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(60))
                 .expect("the worker replies")
         })
+    }
+
+    /// A small box-like table of offsets, wide layout.
+    const BOX_TABLE: &str = "station_x,keel,sheer,sheer_hb,wl:0.25,wl:0.5,wl:0.75
+0,0,1,0.5,0.4,0.48,0.5
+1,0,1,0.5,0.4,0.48,0.5
+2,0,1,0.5,0.4,0.48,0.5
+";
+
+    /// `model.import_offsets` fits a hull to the table's text and installs it as the model.
+    #[test]
+    fn model_import_offsets_replaces_the_model() {
+        let (mut app, ctx) = demo();
+        let r = call(
+            &mut app,
+            &ctx,
+            "model.import_offsets",
+            json!({ "csv": BOX_TABLE, "rows": 8, "draft": 0.3 }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(r["result"]["worst_m"].as_f64().is_some(), "{r}");
+        assert_eq!(r["result"]["points"], json!(app.control_point_count()));
+        assert_eq!(app.surface().unwrap().settings.draft, 0.3);
+        for bad in [
+            json!({}),
+            json!({ "csv": "station_x,keel,sheer\n1,0,1\n" }),
+            json!({ "csv": BOX_TABLE, "rows": "8" }),
+            json!({ "path": 3 }),
+        ] {
+            let r = call(&mut app, &ctx, "model.import_offsets", bad.clone());
+            assert_eq!(r["ok"], false, "{bad}: {r}");
+        }
     }
 
     /// A builder request is answered by a worker: the window answers other requests
@@ -5885,6 +5945,7 @@ mod tests {
             "model.load_demo",
             "model.example",
             "model.generate",
+            "model.import_offsets",
             "model.open",
             "model.save",
             "model.export",

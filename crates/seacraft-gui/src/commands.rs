@@ -143,6 +143,48 @@ pub fn install_generated(
     }
 }
 
+// ---- model.import_offsets -----------------------------------------------
+
+/// The result of [`import_offsets`]: the fit report plus the new model's size.
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportResult {
+    #[serde(flatten)]
+    pub report: seacraft_core::offsets_fit::FitReport,
+    pub points: usize,
+    pub faces: usize,
+    pub layers: usize,
+}
+
+/// Replace the model with a hull fitted to `table` (`offsets_fit::fit`), with the design draft
+/// `draft` when given.
+pub fn import_offsets(
+    app: &mut App,
+    table: &seacraft_core::offsets_import::OffsetsTable,
+    opts: &seacraft_core::offsets_fit::FitOptions,
+    draft: Option<f64>,
+) -> Result<ImportResult, String> {
+    let (mut surface, report) = seacraft_core::offsets_fit::fit(table, opts)?;
+    if let Some(d) = draft {
+        surface.settings.draft = d;
+    }
+    Ok(install_imported(app, surface, report))
+}
+
+/// Install a hull the fit already built (the window's import job), as [`import_offsets`] does.
+pub fn install_imported(
+    app: &mut App,
+    surface: seacraft_core::Surface,
+    report: seacraft_core::offsets_fit::FitReport,
+) -> ImportResult {
+    app.load_generated(surface);
+    ImportResult {
+        report,
+        points: app.control_point_count(),
+        faces: app.face_count(),
+        layers: app.layer_count(),
+    }
+}
+
 // ---- points.select / points.select_line ----------------------------------
 
 /// Replace the selection with `points` (an empty slice clears it), making the
