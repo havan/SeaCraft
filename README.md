@@ -340,7 +340,9 @@ terminal table, long-format CSV, JSON or a standalone HTML page
 `seacraft offsets --csv` writes or a wide one typed from a printed drawing (waterlines, buttocks, sheer,
 full-length hard chines, stem and stern profiles, in m, mm, ft or ft-in-8), and fits a symmetric half-model to it
 (`offsets_import.rs`, `offsets_fit.rs`). It reports how far each reading is from the fitted hull, which is all it
-claims; readings that disagree by more than 2 % of the beam are refused as a slip.
+claims; readings that disagree by more than 2 % of the beam are refused as a slip. Drafts are measured from the
+lowest control point, which the fit may pull below the table's keel: `--draft` is converted, and the report's
+`keel_below_table_m` says what to add to a draft set later.
 
 `optimize` closes the design loop (`seacraft optimize hull.fef --speed 8 -o better.fef`,
 MCP tool `optimize_hull`, app method `model.optimize`): a dependency-free
