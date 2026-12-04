@@ -3263,6 +3263,7 @@ impl App {
         match action {
             crate::new_design::StartAction::NewDesign => self.request(PendingAction::NewDesign),
             crate::new_design::StartAction::Example => self.request(PendingAction::NewExample),
+            crate::new_design::StartAction::Offsets => self.request_import_offsets(),
             crate::new_design::StartAction::Open => self.request(PendingAction::Open),
             crate::new_design::StartAction::Demo => self.request(PendingAction::NewDemo),
             crate::new_design::StartAction::OpenRecent(i) => {
@@ -12028,11 +12029,11 @@ impl App {
             .map(|r| crate::analysis_views::table_tr(r, tr))
     }
 
-    /// A view's table as the CSV *Copy CSV* puts on the clipboard.
+    /// The CSV *Copy CSV* puts on the clipboard ([`crate::analysis_views::copy_csv`]).
     pub fn analysis_view_csv(&self, view: crate::analysis_views::AnalysisView) -> Option<String> {
         let tr = self.tr();
-        self.analysis_view_table(view)
-            .map(|t| crate::analysis_views::to_csv_tr(&t, tr))
+        self.analysis_view_result(view)
+            .map(|r| crate::analysis_views::copy_csv(r, tr))
     }
 
     /// A view shows a result computed for other inputs.
@@ -12104,8 +12105,7 @@ impl App {
             ViewAction::CopyCsv => {
                 if let Some(csv) = self.analysis_view_csv(view) {
                     let tr = self.tr();
-                    let rows = csv.lines().count().saturating_sub(1);
-                    let rows_s = rows.to_string();
+                    let rows_s = crate::analysis_views::copied_rows(&csv).to_string();
                     ctx.copy_text(csv);
                     self.set_status(tr.fmt(
                         seacraft_core::i18n::Key::AnalysisStatusCopiedCsv,

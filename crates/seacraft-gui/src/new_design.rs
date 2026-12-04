@@ -73,6 +73,8 @@ pub enum StartAction {
     NewDesign,
     /// The New design dialog, on *Example*.
     Example,
+    /// File ▸ New ▸ From a table of offsets….
+    Offsets,
     Open,
     Demo,
     /// The recent file at this index of the list the card was given.
@@ -84,6 +86,7 @@ pub enum StartAction {
 pub struct StartRects {
     pub new_design: egui::Rect,
     pub example: egui::Rect,
+    pub offsets: egui::Rect,
     pub open: egui::Rect,
     pub demo: egui::Rect,
     /// The recent files listed (as many as fit), in list order.
@@ -95,6 +98,7 @@ impl Default for StartRects {
         Self {
             new_design: egui::Rect::NOTHING,
             example: egui::Rect::NOTHING,
+            offsets: egui::Rect::NOTHING,
             open: egui::Rect::NOTHING,
             demo: egui::Rect::NOTHING,
             recent: [egui::Rect::NOTHING; crate::recent::RECENT_CAP],
@@ -116,7 +120,7 @@ pub fn start_card(
     // The recent files under the buttons, as many as the window has room
     // for (a heading and one row each).
     const ROW: f32 = 22.0;
-    const BASE: f32 = 268.0;
+    const BASE: f32 = 302.0;
     let room = ((full.height() - BASE - 40.0 - 28.0) / ROW)
         .floor()
         .max(0.0) as usize;
@@ -167,6 +171,12 @@ pub fn start_card(
                     if r.clicked() {
                         action = StartAction::Example;
                     }
+                }
+                let r = button(ui, tr.s(Key::StartOffsets), None)
+                    .on_hover_text(tr.s(Key::MenuFileNewOffsetsTip));
+                rects.offsets = r.rect;
+                if r.clicked() {
+                    action = StartAction::Offsets;
                 }
                 let r = button(ui, tr.s(Key::StartOpen), Some(keys(egui::Key::O)));
                 rects.open = r.rect;

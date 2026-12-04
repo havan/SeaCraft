@@ -813,6 +813,10 @@ pub struct OffsetsResult {
     pub buttocks_m: Vec<f64>,
     pub stations: Vec<OffsetStation>,
     pub max_half_breadth_m: f64,
+    /// The two end stations ([`seacraft_core::offsets::end_stations`]), which the view's *Copy
+    /// CSV* writes so the import keeps the hull's length; not part of the control reply.
+    #[serde(skip)]
+    pub ends: Vec<OffsetStation>,
 }
 
 /// A non-empty list of positive ordinates, sorted ascending.
@@ -853,6 +857,7 @@ pub fn offsets_in(model: ModelView<'_>, params: &OffsetsParams) -> Result<Offset
     let table: TableOfOffsets =
         seacraft_core::offsets::table_of_offsets(&hull, params.stations, &waterlines, &buttocks);
     let max_half_breadth_m = table.max_half_breadth();
+    let ends = seacraft_core::offsets::end_stations(&hull, &waterlines, &buttocks).stations;
     Ok(OffsetsResult {
         level,
         keel_z: table.keel_z,
@@ -860,6 +865,7 @@ pub fn offsets_in(model: ModelView<'_>, params: &OffsetsParams) -> Result<Offset
         buttocks_m: table.buttocks_m,
         stations: table.stations,
         max_half_breadth_m,
+        ends,
     })
 }
 

@@ -5,17 +5,19 @@ Versions follow [semantic versioning](https://semver.org/), with `0.x` meaning t
 ## Unreleased
 
 - A hull from a table of offsets. You can now start a hull from a printed table of offsets in the desktop app
-  (File ▸ New ▸ From a table of offsets…), on the command line (`seacraft import-offsets table.csv -o hull.fef
+  (File ▸ New ▸ From a table of offsets…, also on the start screen), on the command line (`seacraft import-offsets table.csv -o hull.fef
   [--draft T]`), over MCP (`import_offsets`) and over the control channel (`model.import_offsets`, fitted off the
   window thread). The table is a CSV: a wide layout typed from a drawing (in a spreadsheet if you like), with
   waterlines, buttocks, the sheer, full-length hard chines, stem and stern profiles, and units in metres,
   millimetres, feet or feet-inches-eighths; or the long layout `seacraft offsets --csv` writes, which now carries the
-  keel, the sheer at the deck edge and the two end stations. SeaCraft builds a symmetric half-model and corrects it
+  keel, the sheer at the deck edge and the two end stations. The Offsets view's *Copy CSV* now copies the table in
+  the wide layout, end stations included, so a copy saved to a file imports as it is. SeaCraft builds a symmetric half-model and corrects it
   until its refined surface passes through the readings, then reports how far each reading is from the fitted hull,
   station by station. That distance is the only claim the import makes: the hull is within it of the table, and the
   table is as good as the drawing it came from. Tumblehome is fitted. Readings that disagree with each other by more
   than 1 mm are reported, and a reading that disagrees by more than 2 % of the beam, or juts out of its section, is
-  refused as a typing slip, as is a station with no readings or no sheer half-breadth. Read back from their own
+  refused as a typing slip, as is a station with no readings or no sheer half-breadth; a reading a little past the
+  sheer (a waterline at the sheer height, rounded) is taken as the sheer. Read back from their own
   tables, the demo hull and the kayık example float within 0.2 % and 0.8 % of their volumes (`docs/oracles.md`
   §56).
   - The draft. SeaCraft measures drafts from the lowest control point, and the fit pulls control points below the

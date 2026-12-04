@@ -196,3 +196,25 @@ fn the_status_names_the_draft_correction() {
     assert!(status.contains("87."), "{status}");
     assert!(status.contains("draft"), "{status}");
 }
+
+/// The Offsets view's *Copy CSV*, saved to a file, is a table the import takes: the round trip a
+/// person makes from the window, which once failed on the view's display headers.
+#[test]
+fn the_offsets_views_copy_imports() {
+    use seacraft_gui::analysis_views::AnalysisView;
+    let mut demo = App::headless_for_test(None);
+    demo.open_analysis_view(AnalysisView::Offsets);
+    demo.wait_analysis_view(AnalysisView::Offsets);
+    let csv = demo.analysis_view_csv(AnalysisView::Offsets).unwrap();
+    let path = scratch("copied.csv");
+    std::fs::write(&path, &csv).unwrap();
+    let mut w = Window::new(App::headless_empty());
+    w.import(&path);
+    assert!(!w.app.dialog_open(), "the copy is read: {}", w.app.status());
+    w.wait_for_model();
+    assert!(
+        w.app.status().contains("Hull fitted to"),
+        "{}",
+        w.app.status()
+    );
+}
