@@ -41,8 +41,11 @@ pub struct OffsetStation {
     pub deck_z: f64,
     /// Largest half-breadth on this station, metres.
     pub half_beam: f64,
-    /// Half-breadth at the sheer: the widest point within 1 mm of [`Self::deck_z`].
+    /// Half-breadth at the sheer, the deck edge ([`sheer_point`]); on a cambered deck that is
+    /// below [`Self::deck_z`], the crown.
     pub sheer_half_breadth: f64,
+    /// Height of the sheer, the deck edge, model `z`.
+    pub sheer_z: f64,
     /// Half-breadths at [`TableOfOffsets::waterlines_m`], in order.
     pub waterline_half_breadths: Vec<Option<f64>>,
     /// Lowest hull height (model `z`) at [`TableOfOffsets::buttocks_m`], in
@@ -200,6 +203,7 @@ pub fn table_at(
             .iter()
             .map(|b| buttock_height_at(&polys, *b))
             .collect();
+        let sheer = sheer_point(&polys);
         rows.push(OffsetStation {
             x,
             keel_z: if keel_z.is_finite() {
@@ -213,11 +217,8 @@ pub fn table_at(
                 hull.keel
             },
             half_beam: half_beam.max(0.0),
-            sheer_half_breadth: polys
-                .iter()
-                .flat_map(|p| p.iter())
-                .filter(|v| v.z >= deck_z - 1e-3)
-                .fold(0.0_f64, |m, v| m.max(v.y)),
+            sheer_half_breadth: sheer.map_or(0.0, |p| p.0),
+            sheer_z: sheer.map_or(hull.keel, |p| p.1),
             waterline_half_breadths,
             buttock_heights,
         });
@@ -230,10 +231,73 @@ pub fn table_at(
     }
 }
 
-/// The two end stations, 1 mm inside the hull's ends (a plane lying in a transom face has no
-/// section), so a table read back keeps its transom.
+/// The sheer of a section, the deck edge: walking the section's upper outline out from the
+/// centreline while it stays shallow (rising or falling at most 1 in 4), the last point reached.
+/// On a cambered deck that is the deck edge, not the higher crown; on an open hull, whose section
+/// is closed by a level lid across the sheer, the sheer itself; on tumblehome, the deck edge inside
+/// the wider beam. `(y, z)`, or `None` when the station has no section.
+pub fn sheer_point(polys: &[Vec<Vec3>]) -> Option<(f64, f64)> {
+    let segs: Vec<(Vec3, Vec3)> = polys
+        .iter()
+        .flat_map(|p| {
+            p.windows(2)
+                .map(|w| (w[0], w[1]))
+                .chain(p.last().zip(p.first()).map(|(a, b)| (*a, *b)))
+        })
+        .collect();
+    // The highest point of the outline above `y`.
+    let top = |y: f64| {
+        segs.iter()
+            .filter_map(|(a, b)| {
+                let (lo, hi) = (a.y.min(b.y), a.y.max(b.y));
+                if y < lo || y > hi {
+                    None
+                } else if hi - lo < 1e-12 {
+                    Some(a.z.max(b.z))
+                } else {
+                    Some(a.z + (b.z - a.z) * (y - a.y) / (b.y - a.y))
+                }
+            })
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    let mut upper: Vec<(f64, f64)> = polys
+        .iter()
+        .flatten()
+        .filter(|v| v.y >= -1e-9 && v.z >= top(v.y) - 1e-6)
+        .map(|v| (v.y.max(0.0), v.z))
+        .collect();
+    upper.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.total_cmp(&a.1)));
+    let mut cur = *upper.first()?;
+    for &p in &upper[1..] {
+        let dy = p.0 - cur.0;
+        if dy < 1e-9 {
+            continue;
+        }
+        if (p.1 - cur.1).abs() > 0.25 * dy {
+            break;
+        }
+        cur = p;
+    }
+    Some(cur)
+}
+
+/// The two end stations, 1 mm inside the ends of the hull that counts in hydrostatics (a plane
+/// lying in a transom face has no section; a bulwark beyond it has none worth a station), so a
+/// table read back keeps its transom.
 pub fn end_stations(hull: &Hull, waterlines_m: &[f64], buttocks_m: &[f64]) -> TableOfOffsets {
-    let xs = [hull.model_min.x + 1e-3, hull.model_max.x - 1e-3];
+    let (lo, hi) = hull
+        .tris
+        .iter()
+        .flatten()
+        .map(|&i| hull.verts[i].x)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+            (lo.min(x), hi.max(x))
+        });
+    let xs = if lo < hi {
+        [lo + 1e-3, hi - 1e-3]
+    } else {
+        [hull.model_min.x + 1e-3, hull.model_max.x - 1e-3]
+    };
     table_at(hull, &xs, waterlines_m, buttocks_m)
 }
 
@@ -242,15 +306,20 @@ pub fn end_stations(hull: &Hull, waterlines_m: &[f64], buttocks_m: &[f64]) -> Ta
 /// ordinates rise from), then per station, `ends` included and sorted by `x`, its `keel_height`,
 /// `sheer_height` and `sheer_half_breadth`, its `half_breadth` rows (ordinate: waterline height
 /// above the keel) and its `buttock_height` rows (ordinate: buttock offset, value: model `z`).
-/// A cell the station does not reach has no row.
+/// A cell the station does not reach has no row, nor does a station the hull does not reach.
 pub fn csv_long(table: &TableOfOffsets, ends: &TableOfOffsets) -> String {
-    let mut stations: Vec<&OffsetStation> = table.stations.iter().chain(&ends.stations).collect();
+    let mut stations: Vec<&OffsetStation> = table
+        .stations
+        .iter()
+        .chain(&ends.stations)
+        .filter(|st| st.deck_z > st.keel_z && st.sheer_z > st.keel_z)
+        .collect();
     stations.sort_by(|a, b| a.x.total_cmp(&b.x));
     let mut text = String::from("kind,station_x,ordinate,value\n");
     let _ = writeln!(text, "baseline,,,{:.6}", table.keel_z);
     for st in stations {
         let _ = writeln!(text, "keel_height,{:.4},,{:.6}", st.x, st.keel_z);
-        let _ = writeln!(text, "sheer_height,{:.4},,{:.6}", st.x, st.deck_z);
+        let _ = writeln!(text, "sheer_height,{:.4},,{:.6}", st.x, st.sheer_z);
         let _ = writeln!(
             text,
             "sheer_half_breadth,{:.4},,{:.6}",
@@ -501,6 +570,84 @@ mod tests {
     use crate::mesh::VertexKind;
     use crate::subdiv::{SubdivisionMode, SubdivisionOptions};
     use crate::Surface;
+
+    fn loop_of(pts: &[(f64, f64)]) -> Vec<Vec<Vec3>> {
+        vec![pts.iter().map(|&(y, z)| Vec3::new(0.0, y, z)).collect()]
+    }
+
+    /// The sheer is the deck edge: on a cambered deck the crown is higher, on an open hull the
+    /// lid across the sheer is level, on tumblehome the beam is wider.
+    #[test]
+    fn sheer_is_the_deck_edge() {
+        let cambered = loop_of(&[
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.5, 1.075),
+            (0.0, 1.1),
+            (-0.5, 1.075),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+        ]);
+        let open = loop_of(&[
+            (0.0, 0.0),
+            (0.8, 0.1),
+            (1.0, 0.5),
+            (1.2, 1.0),
+            (-1.2, 1.0),
+            (-1.0, 0.5),
+            (-0.8, 0.1),
+        ]);
+        let tumblehome = loop_of(&[
+            (0.0, 0.0),
+            (1.0, 0.5),
+            (0.6, 0.9),
+            (0.3, 0.95),
+            (0.0, 0.96),
+            (-0.3, 0.95),
+            (-0.6, 0.9),
+            (-1.0, 0.5),
+        ]);
+        for (what, polys, want) in [
+            ("cambered", cambered, (1.0, 1.0)),
+            ("open", open, (1.2, 1.0)),
+            ("tumblehome", tumblehome, (0.6, 0.9)),
+        ] {
+            let got = sheer_point(&polys).unwrap_or_else(|| panic!("{what}: no sheer"));
+            assert!(
+                (got.0 - want.0).abs() < 1e-9 && (got.1 - want.1).abs() < 1e-9,
+                "{what}: {got:?}"
+            );
+        }
+    }
+
+    /// A station the hull does not reach is not written: it has no keel or sheer to give.
+    #[test]
+    fn csv_long_leaves_out_stations_without_a_section() {
+        let st = |x: f64, deck: f64| OffsetStation {
+            x,
+            keel_z: 0.0,
+            deck_z: deck,
+            sheer_z: deck,
+            half_beam: 1.0,
+            sheer_half_breadth: 1.0,
+            waterline_half_breadths: vec![],
+            buttock_heights: vec![],
+        };
+        let table = TableOfOffsets {
+            keel_z: 0.0,
+            waterlines_m: vec![],
+            buttocks_m: vec![],
+            stations: vec![st(1.0, 1.0), st(2.0, 0.0)],
+        };
+        let none = TableOfOffsets {
+            stations: vec![],
+            ..table.clone()
+        };
+        let csv = csv_long(&table, &none);
+        assert!(csv.contains("keel_height,1.0000"), "{csv}");
+        assert!(!csv.contains(",2.0000,"), "{csv}");
+    }
 
     fn barge(length: f64, beam: f64, depth: f64) -> Surface {
         let mut s = Surface::new();
