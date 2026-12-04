@@ -2257,6 +2257,12 @@ $BWL = B$, $LWL = L$. The table is written by the test from the equation, never 
   0.25(z - 0.2))\,dz) = 2 \cdot 4 \cdot 0.155 = 1.24$ m³. Measured 1.24000 m³, worst reading 0.00 mm; asserted
   within 0.1 % and 0.1 mm, every chine edge creased. Without the chine crease the volume is 1.24212 m³ and the test
   fails.
+- `tumblehome_is_fitted_in_order`: an elliptic section $y = \sqrt{1 - ((z - 0.5)/0.5)^2}$, 1 m wide at $z = 0.5$
+  and 0.6 m at its sheer ($z = 0.9$), on a 4 m prism with transoms; waterlines every 0.05 m and buttocks at 0.1 to
+  0.4 m for the round bottom. Midship area to $T = 0.5$ by hand, half the ellipse: $\pi \cdot 1 \cdot 0.5 / 2 =
+  0.7854$ m². Measured 0.78504 m² (−0.05 %), worst reading 0.67 mm; asserted within 0.5 % and 2 mm. Sorting the
+  readings as seen from high above the section, as first written, folded the net back from the sheer to the beam
+  (worst reading 49 mm); they are now sorted as seen from the height of the widest reading.
 - `flat_bottom_skiff_with_a_stem_profile`: a flat bottom with rocker, the chine at the bottom's height, straight
   flared sides and a raked stem profile. Measured worst reading 0.32 mm (asserted below 1 mm); the chine's 8 edges
   and the transom's 15 are the only creases between faces.

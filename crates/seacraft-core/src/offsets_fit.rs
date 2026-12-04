@@ -368,14 +368,24 @@ fn section_pieces(
             p.0 .0 = 0.0;
         }
     }
-    // Seen from a point on the centreline above the section, the readings go round in order.
-    let top = st.sheer_z + (st.sheer_z - st.keel_z);
-    let angle = |p: &Yz| p.0.atan2(top - p.1);
-    pts.sort_by(|a, b| {
-        angle(&a.0)
-            .total_cmp(&angle(&b.0))
-            .then(a.0 .1.total_cmp(&b.0 .1))
-    });
+    if on_centreline {
+        pts.sort_by(|a, b| a.0 .1.total_cmp(&b.0 .1).then(a.0 .0.total_cmp(&b.0 .0)));
+    } else {
+        // Seen from the centreline at the height of the widest reading, the readings go round in
+        // order: below that height a section widens going up, above it (tumblehome) it narrows,
+        // and a flared section is widest at its sheer, where the view then sits.
+        let wide =
+            pts.iter()
+                .map(|(p, _)| *p)
+                .fold((0.0, st.keel_z), |w, p| if p.0 > w.0 { p } else { w });
+        let angle = |p: &Yz| p.0.atan2(wide.1 - p.1);
+        pts.sort_by(|a, b| {
+            angle(&a.0)
+                .total_cmp(&angle(&b.0))
+                .then(a.0 .1.total_cmp(&b.0 .1))
+                .then(a.0 .0.total_cmp(&b.0 .0))
+        });
+    }
     // One point where readings meet; a chine keeps its name.
     let mut merged: Vec<(Yz, Option<usize>)> = Vec::with_capacity(pts.len());
     for (p, tag) in pts {
@@ -403,6 +413,17 @@ fn section_pieces(
         let keel = merged.remove(k);
         merged.insert(0, keel);
     }
+    if !on_centreline {
+        // The sheer ends the section: a reading after it makes the section turn back on itself.
+        let sheer = (st.sheer_half_breadth.unwrap_or(0.0), st.sheer_z);
+        let last = merged.last().expect("the keel").0;
+        if (last.0 - sheer.0).hypot(last.1 - sheer.1) >= SAME_POINT_M {
+            return Err(format!(
+                "{at}: the reading y = {:.3} m at z = {:.3} m lies beyond the sheer: the section would turn back on itself; check the table",
+                last.0, last.1
+            ));
+        }
+    }
     let plain: Vec<Yz> = merged.iter().map(|(p, _)| *p).collect();
     if !on_centreline {
         warnings.extend(check_agreement(st, &plain, &at, slip_m)?);
@@ -429,6 +450,9 @@ fn section_pieces(
             next += 1;
             pieces.push(vec![*p]);
         }
+    }
+    if !on_centreline {
+        check_outliers(&merged, &at, slip_m)?;
     }
     Ok(pieces)
 }
@@ -533,6 +557,41 @@ fn check_agreement(
         }
     }
     Ok(found)
+}
+
+/// Refuse a reading that juts out from its neighbours: further off the chord between the readings
+/// either side of it than that chord is long, and further than a slip (`slip_m`). That is a slip
+/// such as 4.8 typed for 0.48, which [`check_agreement`] does not see when it lies outside the hull
+/// with no reading beyond it; a corner of the section, even a right angle, lies off its chord by at
+/// most half the chord. The keel, the chines and the sheer end the pieces and are not judged.
+fn check_outliers(pts: &[(Yz, Option<usize>)], at: &str, slip_m: f64) -> Result<(), String> {
+    for k in 1..pts.len().saturating_sub(1) {
+        if pts[k].1.is_some() {
+            continue;
+        }
+        let (a, (y, z), b) = (pts[k - 1].0, pts[k].0, pts[k + 1].0);
+        let chord = (b.0 - a.0).hypot(b.1 - a.1);
+        let off = distance_to_segment((y, z), a, b);
+        if off > slip_m && off > chord {
+            return Err(format!(
+                "{at}: the reading y = {y:.3} m at z = {z:.3} m juts {:.0} mm out of the section its neighbours draw; check the table",
+                off * 1000.0
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Distance from `p` to the segment `a`–`b`.
+fn distance_to_segment(p: Yz, a: Yz, b: Yz) -> f64 {
+    let (dy, dz) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dy * dy + dz * dz;
+    let t = if len2 > 0.0 {
+        (((p.0 - a.0) * dy + (p.1 - a.1) * dz) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p.0 - a.0 - t * dy).hypot(p.1 - a.1 - t * dz)
 }
 
 /// Where the polyline `pts` crosses the level `f = 0`, as `value(a, b, t)`.

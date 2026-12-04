@@ -282,6 +282,67 @@ fn v_bottom_prism_with_transoms() {
     assert!(chine.iter().all(|&c| c), "every chine edge creased");
 }
 
+/// Tumblehome: an elliptic section `y = sqrt(1 − ((z − 0.5)/0.5)²)` (buttocks give its round bottom), widest (1 m) at `z` 0.5 and
+/// 0.6 m wide at its sheer, `z` 0.9, on a 4 m prism. It is fitted keel to sheer in order, never
+/// folded back from the sheer to the beam. Midship area to `T` 0.5, half the ellipse: `π · 1 · 0.5 / 2
+/// = 0.7854` m².
+#[test]
+fn tumblehome_is_fitted_in_order() {
+    let y = |z: f64| (1.0 - ((z - 0.5) / 0.5).powi(2)).max(0.0).sqrt();
+    let stations = steps(0.0, 4.0, 0.5)
+        .into_iter()
+        .map(|x| StationOffsets {
+            x,
+            keel_z: 0.0,
+            sheer_z: 0.9,
+            sheer_half_breadth: Some(y(0.9)),
+            half_breadths: steps(0.05, 0.85, 0.05)
+                .into_iter()
+                .map(|z| (z, y(z)))
+                .collect(),
+            // The round bottom below the first waterline.
+            buttocks: steps(0.1, 0.4, 0.1)
+                .into_iter()
+                .map(|b| (b, 0.5 - 0.5 * (1.0 - b * b).sqrt()))
+                .collect(),
+            chines: vec![],
+        })
+        .collect();
+    let table = OffsetsTable {
+        stations,
+        stem: vec![],
+        stern: vec![],
+    };
+    let (s, r) = fit(&table, &FitOptions::default()).unwrap();
+    let h = measure(&s, 0.5);
+    let area = std::f64::consts::PI * 0.5 / 2.0;
+    println!(
+        "tumblehome: Am {:.5} worst {:.5}",
+        h.mainframe_area_m2, r.worst_m
+    );
+    assert!(r.worst_m < 0.002, "worst {}", r.worst_m);
+    assert!(
+        rel(h.mainframe_area_m2, area) < 0.005,
+        "Am {} vs {area}",
+        h.mainframe_area_m2
+    );
+}
+
+/// A waterline cell typed ten times too wide (4.8 for 0.48) lies far outside the section the other
+/// readings draw: refused with its station, not folded into the net.
+#[test]
+fn a_cell_far_outside_the_section_is_refused() {
+    let mut table = wigley_table(&steps(0.0, L, 1.0), &steps(0.125, D, 0.125), false);
+    // The top waterline below the sheer, z 0.875: nothing but the sheer lies above it.
+    let r = &mut table.stations[2].half_breadths[6];
+    assert_eq!(r.0, 0.875);
+    r.1 *= 10.0;
+    let e = fit(&table, &FitOptions::default())
+        .err()
+        .expect("the stray cell is refused");
+    assert!(e.contains("x = 2.000"), "{e}");
+}
+
 /// A station that gives nothing between its keel and sheer heights, or no half-breadth at the
 /// sheer, is refused with its `x`: the fit would invent the section (a hull pinched to a point,
 /// or one that stops at the top waterline).
@@ -296,8 +357,14 @@ fn a_station_without_its_section_is_refused() {
     no_sheer.stations[4].half_breadths.retain(|r| r.0 <= 0.5);
     let mut bare = base.clone();
     bare.stations[4].half_breadths.clear();
-    for (what, t) in [("empty", empty), ("no sheer half-breadth", no_sheer), ("bare", bare)] {
-        let e = fit(&t, &FitOptions::default()).err().unwrap_or_else(|| panic!("{what}: fitted"));
+    for (what, t) in [
+        ("empty", empty),
+        ("no sheer half-breadth", no_sheer),
+        ("bare", bare),
+    ] {
+        let e = fit(&t, &FitOptions::default())
+            .err()
+            .unwrap_or_else(|| panic!("{what}: fitted"));
         assert!(e.contains("x = 4.000"), "{what}: {e}");
     }
 }
