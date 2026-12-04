@@ -286,3 +286,53 @@ fn a_problem_is_left_out_unless_unticked() {
         s.settings.draft
     );
 }
+
+/// A project edit made while the dialog is open (as the control channel can make one) is not
+/// replaced by *Import*.
+#[test]
+fn a_project_edit_while_the_dialog_is_open_is_kept() {
+    let path = scratch("edit.csv");
+    std::fs::write(&path, BOX_TABLE).unwrap();
+    let mut w = Window::new(App::headless_empty());
+    w.import(&path);
+    w.wait_for_fit();
+    w.app.set_kg(3.0);
+    w.click("Import");
+    assert!(w.app.surface().is_none(), "nothing installed over the edit");
+    assert_eq!(w.app.project().kg, Some(3.0));
+}
+
+/// The draft on the drawing is from the table's keel. When that keel is on a station left out,
+/// a draft whose waterline falls below the fitted hull is refused; a deeper one imports,
+/// converted from the table's keel.
+#[test]
+fn a_draft_below_the_fitted_hull_is_refused() {
+    let csv = "station_x,keel,sheer,sheer_hb,wl:0.25,wl:0.5,wl:0.75
+0,0,1,0.5,0.4,0.48,0.5
+1,0,1,0.5,0.4,0.48,0.5
+2,-0.5,1,0.5,,,
+3,0,1,0.5,0.4,0.48,0.5
+4,0,1,0.5,0.4,0.48,0.5
+";
+    let path = scratch("deep-keel.csv");
+    std::fs::write(&path, csv).unwrap();
+    let mut w = Window::new(App::headless_empty());
+    w.import(&path);
+    assert_eq!(w.app.import_dialog().unwrap().problems().unwrap().len(), 1);
+    w.app.import_dialog_mut().unwrap().draft = "0.3".into();
+    w.wait_for_fit();
+    w.click("Import");
+    assert!(
+        w.app.surface().is_none(),
+        "the waterline would be below the hull"
+    );
+    w.app.import_dialog_mut().unwrap().draft = "0.8".into();
+    w.wait_for_model();
+    let s = w.app.surface().expect("imported");
+    let net_keel = s.points.iter().map(|p| p.p.z).fold(f64::INFINITY, f64::min);
+    assert!(
+        (s.settings.draft - (-0.5 + 0.8 - net_keel)).abs() < 1e-9,
+        "{} {net_keel}",
+        s.settings.draft
+    );
+}

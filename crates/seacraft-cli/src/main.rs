@@ -2034,7 +2034,7 @@ fn cmd_import_offsets(a: ImportOffsetsArgs, tr: Tr) -> Result<()> {
         );
     }
     if let Some(draft) = a.draft {
-        surface.settings.draft = report.draft_from_table(draft);
+        surface.settings.draft = report.draft_on_net(draft).map_err(anyhow::Error::msg)?;
     }
     seacraft_core::io::write_atomic(&a.output, fef::write(&surface))
         .with_context(|| format!("cannot write {}", a.output.display()))?;

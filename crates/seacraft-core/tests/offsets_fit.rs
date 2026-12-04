@@ -41,6 +41,7 @@ fn wigley_table(xs: &[f64], wls: &[f64], profiles: bool) -> OffsetsTable {
         (vec![], vec![])
     };
     OffsetsTable {
+        keel_datum: None,
         stations,
         stem,
         stern,
@@ -312,6 +313,7 @@ fn transom_end_is_closed_and_creased() {
         })
         .collect();
     let table = OffsetsTable {
+        keel_datum: None,
         stations,
         stem: vec![],
         stern: vec![],
@@ -368,6 +370,7 @@ fn v_bottom_prism_with_transoms() {
         })
         .collect();
     let table = OffsetsTable {
+        keel_datum: None,
         stations,
         stem: vec![],
         stern: vec![],
@@ -409,6 +412,7 @@ fn tumblehome_is_fitted_in_order() {
         })
         .collect();
     let table = OffsetsTable {
+        keel_datum: None,
         stations,
         stem: vec![],
         stern: vec![],
@@ -623,6 +627,7 @@ fn a_box_widest_at_its_bottom_corner_is_read_in_order() {
             chines: vec![],
         };
         let table = OffsetsTable {
+            keel_datum: None,
             stations: vec![st(0.0), st(1.0), st(2.0)],
             stem: vec![],
             stern: vec![],
@@ -677,6 +682,7 @@ fn an_overhang_station_above_every_waterline_is_fitted() {
 #[test]
 fn chines_that_meet_are_refused() {
     let table = |at: usize, chines: Vec<(f64, f64)>| OffsetsTable {
+        keel_datum: None,
         stations: steps(0.0, 2.0, 0.5)
             .into_iter()
             .enumerate()
@@ -737,6 +743,7 @@ fn flat_bottom_skiff_with_a_stem_profile() {
         })
         .collect();
     let table = OffsetsTable {
+        keel_datum: None,
         stations,
         stem: vec![(rocker(4.0), 4.0), (sheer(4.0), 4.2)],
         stern: vec![],
@@ -798,5 +805,27 @@ fn demo_round_trip_through_csv() {
         "volume {} vs {}",
         got.volume_m3,
         want.volume_m3
+    );
+}
+
+/// The draft on the drawing is measured from the drawing's keel, which a station left out may
+/// hold: the conversion keeps that keel, not the keel of the stations that remain, and a draft
+/// whose waterline would fall below the fitted hull is refused.
+#[test]
+fn a_draft_is_from_the_drawings_keel_when_its_station_is_left_out() {
+    let mut table = wigley_table(&steps(0.0, L, 1.0), &steps(0.125, D, 0.125), false);
+    table.stations[4].keel_z = -0.3;
+    let kept = leave_out(&table, &[LeaveOut::Station { x: 4.0 }]);
+    let (s, r) = fit(&kept, &FitOptions::default()).unwrap();
+    let net_keel = s.points.iter().map(|p| p.p.z).fold(f64::INFINITY, f64::min);
+    assert!(
+        (r.keel_below_table_m - (-0.3 - net_keel)).abs() < 1e-12,
+        "{r:?}"
+    );
+    let draft = r.draft_on_net(T).unwrap();
+    assert!((draft - (-0.3 + T - net_keel)).abs() < 1e-12, "{draft}");
+    assert!(
+        r.draft_on_net(0.2).is_err(),
+        "the waterline would be below the hull"
     );
 }

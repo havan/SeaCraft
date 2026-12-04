@@ -216,6 +216,8 @@ pub fn issues(table: &OffsetsTable, opts: &FitOptions) -> Result<Vec<FitIssue>, 
 pub fn leave_out(table: &OffsetsTable, leave: &[LeaveOut]) -> OffsetsTable {
     let same = |a: f64, b: f64| (a - b).abs() < 1e-9;
     let mut out = table.clone();
+    // The drawing's keel stays the datum of its draft, whichever stations go.
+    out.keel_datum = Some(table.keel_z());
     for l in leave {
         match *l {
             LeaveOut::Station { x } => out.stations.retain(|st| !same(st.x, x)),
@@ -289,7 +291,9 @@ pub struct FitReport {
     pub passes: usize,
     /// Largest gap left between a control point's target and its refined vertex, metres.
     pub vertex_gap_m: f64,
-    /// How far the net's lowest control point lies below the table's lowest keel reading, metres.
+    /// How far the net's lowest control point lies below the table's keel
+    /// ([`OffsetsTable::keel_z`]), metres; negative when it lies above, as where the stations
+    /// holding the table's keel were left out.
     /// SeaCraft measures drafts from the lowest control point, and the correction pulls it below
     /// the keel where the keel line bends, so a draft read off the drawing needs this added
     /// ([`FitReport::draft_from_table`]).
@@ -302,6 +306,21 @@ impl FitReport {
     /// control point. The waterline stays where the drawing puts it.
     pub fn draft_from_table(&self, draft: f64) -> f64 {
         draft + self.keel_below_table_m
+    }
+
+    /// [`FitReport::draft_from_table`], refused when the waterline would fall below the fitted
+    /// hull (the table's keel lies on a station left out, and the hull that remains is higher).
+    pub fn draft_on_net(&self, draft: f64) -> Result<f64, String> {
+        let d = self.draft_from_table(draft);
+        if d > 0.0 {
+            Ok(d)
+        } else {
+            Err(format!(
+                "a draft of {draft} m from the table's keel puts the waterline {:.3} m below the \
+                 fitted hull's keel: the table's lowest keel is on a station left out",
+                -d
+            ))
+        }
     }
 }
 
@@ -522,13 +541,10 @@ pub fn fit(table: &OffsetsTable, opts: &FitOptions) -> Result<(Surface, FitRepor
 
     let mut report = measure(&s, table, opts, passes, vertex_gap_m, &|i| collapsed(i));
     report.warnings.extend(disagreements);
-    let table_keel = table
-        .stations
-        .iter()
-        .map(|st| st.keel_z)
-        .fold(f64::INFINITY, f64::min);
     let net_keel = s.points.iter().map(|p| p.p.z).fold(f64::INFINITY, f64::min);
-    report.keel_below_table_m = (table_keel - net_keel).max(0.0);
+    // Negative where the drawing's keel is on a station left out and the hull that remains is
+    // higher.
+    report.keel_below_table_m = table.keel_z() - net_keel;
     if report.keel_below_table_m > KEEL_DATUM_NOTE_M {
         report.warnings.push(FitWarning::KeelDatum {
             below_m: report.keel_below_table_m,

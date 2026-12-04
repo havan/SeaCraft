@@ -782,6 +782,7 @@
   "hydro.trim": "Trim",
   "import_offsets.draft": "Design draft on the drawing",
   "import_offsets.draft_bad": "The draft must be a positive number of metres.",
+  "import_offsets.draft_below_hull": "The draft puts the waterline {mm} mm below the fitted hull: the table's lowest keel is on a station left out. Give a deeper draft, or leave the draft empty.",
   "import_offsets.draft_hint": "Measured from the table's keel, as the drawing gives it; converted to SeaCraft's datum, the lowest control point. Hydrostatics and resistance need a draft; leave it empty to set it later in the Hydrostatics tab.",
   "import_offsets.fitting": "Fitting…",
   "import_offsets.import": "Import",

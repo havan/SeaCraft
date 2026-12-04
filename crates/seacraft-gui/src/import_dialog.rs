@@ -51,9 +51,9 @@ pub struct ImportDialogState {
     pub rows: usize,
     /// The design draft on the drawing, metres from the table's keel; empty for none.
     pub draft: String,
-    /// The model's revision when the dialog opened: a model replaced meanwhile is not replaced
-    /// again without asking.
-    pub opened_at: u64,
+    /// What the import would replace, when the dialog opened: a model or project changed
+    /// meanwhile is not replaced without asking again.
+    pub opened_at: crate::app::ReplaceStamp,
     job: Option<(FitKey, Job<Fitted>)>,
     last: Option<(FitKey, Result<Fitted, String>)>,
     /// *Import* (`create`) and *Cancel*, from the last frame (test hook).
@@ -86,7 +86,7 @@ impl ImportDialogState {
         name: Option<String>,
         table: OffsetsTable,
         subdivision: SubdivisionOptions,
-        opened_at: u64,
+        opened_at: crate::app::ReplaceStamp,
     ) -> Self {
         let rows = FitOptions::default().rows;
         let opts = FitOptions {
@@ -225,8 +225,21 @@ impl ImportDialogState {
         match self.current() {
             None => Some(tr.s(Key::ImportOffsetsFitting).to_owned()),
             Some(Err(e)) => Some(tr.fmt(Key::ImportOffsetsNotFitted, &[("error", e)])),
-            Some(Ok(_)) => None,
+            Some(Ok(f)) => self.below_hull(f).map(|by| {
+                tr.fmt(
+                    Key::ImportOffsetsDraftBelowHull,
+                    &[("mm", &format!("{:.0}", by * 1000.0))],
+                )
+            }),
         }
+    }
+
+    /// How far below the fitted hull the draft field's waterline lies, metres, when it does: the
+    /// draft is measured from the table's keel, which may be on a station left out.
+    fn below_hull(&self, f: &Fitted) -> Option<f64> {
+        let d = self.draft_value().ok().flatten()?;
+        let on_net = f.report.draft_from_table(d);
+        (on_net <= 0.0).then_some(-on_net)
     }
 
     /// *Import*, when the current fit has finished (tests drive it through the button).
@@ -240,6 +253,10 @@ impl ImportDialogState {
             return None;
         }
         match done {
+            Ok(f) if self.below_hull(&f).is_some() => {
+                self.last = Some((k, Ok(f)));
+                None
+            }
             Ok(f) => Some(ImportRequest {
                 surface: f.surface,
                 report: f.report,
@@ -494,12 +511,8 @@ fn preview(ui: &mut egui::Ui, state: &ImportDialogState, tr: Tr) {
     let inner = rect.shrink(6.0);
     let (top, bottom) = inner.split_top_bottom_at_fraction(0.4);
     let draft = state.draft_value().ok().flatten();
-    let keel = state
-        .table
-        .stations
-        .iter()
-        .map(|st| st.keel_z)
-        .fold(f64::INFINITY, f64::min);
+    // The draft is from the table's keel, kept when its station is left out.
+    let keel = state.table.keel_z();
     let left_out = state.left_out();
 
     // Profile: the net, the waterline at the given draft, stations left out.

@@ -162,7 +162,7 @@ pub fn install_imported(
     surface: seacraft_core::Surface,
     report: seacraft_core::offsets_fit::FitReport,
 ) -> ImportResult {
-    app.load_generated(surface);
+    app.load_imported(surface);
     ImportResult {
         report,
         points: app.control_point_count(),

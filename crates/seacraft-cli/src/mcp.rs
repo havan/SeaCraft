@@ -1080,7 +1080,9 @@ impl McpServer {
                 }
             })?;
         if let Some(draft) = draft {
-            surface.settings.draft = report.draft_from_table(draft);
+            surface.settings.draft = report
+                .draft_on_net(draft)
+                .map_err(|e| format!("import_offsets: {e}"))?;
         }
         self.surface = surface;
         self.opts =
@@ -4219,12 +4221,12 @@ pub fn tool_definitions() -> Vec<Value> {
             "batch",
             "Run several tool calls, restoring the model on error",
             "Run tool calls in order, stopping at the first error, which restores the model (connected to the GUI, \
-             not past a load_hull, generate_hull or example in the batch) but not files already written. Each step \
+             not past a load_hull, generate_hull, example or import_offsets in the batch) but not files already written. Each step \
              is {name, arguments}. On an error the session's model is restored to what it was before the batch, \
              headless or connected to the GUI, but files written by earlier steps stay on disk, and so may a file \
              the failing step wrote before it failed (a hull saved before its sidecar): a design report, an \
              unfolded plate or a wave image is not removed. Connected to the GUI, a tool that replaces the whole \
-             model (load_hull, generate_hull, example) starts a fresh history there, so the model from before it \
+             model (load_hull, generate_hull, example, import_offsets) starts a fresh history there, so the model from before it \
              is not restored. A failure with `restore_error` means the rollback could not be confirmed (the GUI \
              refused it, or its reply was lost). Connected, hull_info shows no geometry to check that by, so before \
              a batch that matters save the model with save_hull, and after such a failure load it again instead of \

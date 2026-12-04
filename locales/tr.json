@@ -782,6 +782,7 @@
   "hydro.trim": "Trim",
   "import_offsets.draft": "Çizimdeki tasarım su çekimi",
   "import_offsets.draft_bad": "Su çekimi pozitif bir metre değeri olmalı.",
+  "import_offsets.draft_below_hull": "Bu su çekimi su hattını oturtulan teknenin {mm} mm altına koyuyor: tablonun en alçak omurgası dışarıda bırakılan bir postada. Daha derin bir su çekimi verin ya da boş bırakın.",
   "import_offsets.draft_hint": "Tablonun omurgasından, çizimdeki gibi ölçülür; SeaCraft'ın referansına, en alt kontrol noktasına çevrilir. Hidrostatik ve direnç su çekimi ister; boş bırakırsanız sonra Hidrostatik sekmesinde verin.",
   "import_offsets.fitting": "Oturtuluyor…",
   "import_offsets.import": "İçe aktar",

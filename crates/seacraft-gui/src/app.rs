@@ -582,6 +582,17 @@ struct ModelState {
     saved_state: Option<(String, Project)>,
 }
 
+/// What an import would replace, as it stood when the import began: the model's revision, the
+/// project's, and the project itself (its KG included, which the dock sets without either
+/// revision moving). An import is installed only over the same, so it never replaces an edit
+/// made while it waited.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplaceStamp {
+    revision: u64,
+    project_rev: u64,
+    project: Project,
+}
+
 /// A table of offsets being fitted off the window thread.
 struct ImportJob {
     /// Where the table came from, for the log: its path, or the control method.
@@ -594,9 +605,8 @@ struct ImportJob {
     reply: Option<std::sync::mpsc::Sender<serde_json::Value>>,
     /// What was left out of the table before the fit.
     left_out: Vec<seacraft_core::offsets_fit::FitIssue>,
-    /// The model's and the project's revisions when the fit started: either moving on makes the
-    /// fit stale (installing it would replace edits made meanwhile).
-    stamp: (u64, u64),
+    /// What the fit would replace, when it started: anything changed since makes it stale.
+    stamp: ReplaceStamp,
     job: Job<ImportedOffsets>,
 }
 
@@ -7399,7 +7409,7 @@ impl App {
             name,
             table,
             subdivision,
-            self.revision,
+            self.replace_stamp(),
         ));
         Ok(())
     }
@@ -7416,12 +7426,12 @@ impl App {
             ImportDialogAction::None => {}
             ImportDialogAction::Cancel => self.import_dialog = None,
             ImportDialogAction::Import(r) => {
-                let opened_at = state.opened_at;
+                let opened_at = state.opened_at.clone();
                 self.import_dialog = None;
                 let r = *r;
-                if self.revision != opened_at {
-                    // Another model arrived while the dialog was open (the control channel):
-                    // it is not replaced without asking again.
+                if self.replace_stamp() != opened_at {
+                    // Another model or a project edit arrived while the dialog was open (the
+                    // control channel): it is not replaced without asking again.
                     self.log(
                         Level::Warning,
                         tr.fmt(Key::LogImportOffsetsStale, &[("path", &r.source)]),
@@ -7459,7 +7469,9 @@ impl App {
             surface.settings.name = name;
         }
         if let Some(d) = draft {
-            surface.settings.draft = report.draft_from_table(d);
+            // Checked already: the dialog does not import, nor the job finish, with a draft
+            // below the fitted hull.
+            surface.settings.draft = report.draft_from_table(d).max(0.0);
         }
         let stations = report.stations.len();
         let result = crate::commands::install_imported(self, surface, report);
@@ -7524,6 +7536,9 @@ impl App {
         self.set_status(tr.fmt(Key::StatusImportFitting, &[("path", &source)]));
         let job = Job::spawn(self.revision, move || {
             let (surface, report) = seacraft_core::offsets_fit::fit(&table, &opts)?;
+            if let Some(d) = draft {
+                report.draft_on_net(d)?;
+            }
             Ok(ImportedOffsets { surface, report })
         });
         self.import_job = Some(ImportJob {
@@ -7532,10 +7547,24 @@ impl App {
             draft,
             reply,
             left_out,
-            stamp: (self.revision, self.project_rev),
+            stamp: self.replace_stamp(),
             job,
         });
         Ok(())
+    }
+
+    /// What an import begun now would replace ([`ReplaceStamp`]).
+    pub fn replace_stamp(&self) -> ReplaceStamp {
+        ReplaceStamp {
+            revision: self.revision,
+            project_rev: self.project_rev,
+            project: self.project.clone(),
+        }
+    }
+
+    /// Replace the model with an imported hull, as one undo step back to the current one.
+    pub fn load_imported(&mut self, surface: Surface) {
+        self.replace_model_undoably(|app| app.load_generated(surface));
     }
 
     /// Whether a table of offsets is being fitted (test hook).
@@ -7560,7 +7589,7 @@ impl App {
         let en = seacraft_core::i18n::Tr::new(seacraft_core::i18n::Locale::En);
         // A fit overtaken by another model or project is dropped at once: its result could only
         // replace edits made meanwhile, and a running stale fit would hold the next import.
-        let stale = running.stamp != (self.revision, self.project_rev);
+        let stale = running.stamp != self.replace_stamp();
         let outcome = if stale {
             None
         } else {

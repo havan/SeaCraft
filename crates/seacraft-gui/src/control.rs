@@ -3864,6 +3864,38 @@ mod tests {
         assert_eq!(app.control_point_count(), points);
     }
 
+    /// The KG set in the dock while the fit runs is a project edit too: the fit replaces
+    /// nothing.
+    #[test]
+    fn model_import_offsets_overtaken_by_a_kg_replaces_nothing() {
+        let (mut app, ctx) = demo();
+        let (tx, rx) = mpsc::channel();
+        let req = ControlRequest::new("model.import_offsets", json!({ "csv": BOX_TABLE }), tx);
+        assert!(handle(&mut app, &ctx, &req).is_none());
+        app.set_kg(1.234);
+        let points = app.control_point_count();
+        let r = frames_until_reply(&mut app, &ctx, &rx);
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(app.control_point_count(), points);
+        assert_eq!(app.project().kg, Some(1.234));
+    }
+
+    /// An import is one undo step: Undo brings back the model it replaced.
+    #[test]
+    fn model_import_offsets_is_undone_in_one_step() {
+        let (mut app, ctx) = demo();
+        let points = app.control_point_count();
+        let (tx, rx) = mpsc::channel();
+        let req = ControlRequest::new("model.import_offsets", json!({ "csv": BOX_TABLE }), tx);
+        assert!(handle(&mut app, &ctx, &req).is_none());
+        let r = frames_until_reply(&mut app, &ctx, &rx);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_ne!(app.control_point_count(), points);
+        app.undo();
+        assert_eq!(app.control_point_count(), points);
+        assert_eq!(app.surface().unwrap().settings.name, "SeaCraft 12");
+    }
+
     /// `leave_out_problems` leaves out what the fit refuses and lists it in the reply; without
     /// it the reply is the refusal.
     #[test]

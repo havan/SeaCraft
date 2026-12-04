@@ -64,6 +64,24 @@ pub struct OffsetsTable {
     pub stem: Vec<(f64, f64)>,
     /// The aft end's profile on the centreline: `(model z, x)`, `z` ascending.
     pub stern: Vec<(f64, f64)>,
+    /// The drawing's keel, model z, once a station holding it was left out
+    /// ([`crate::offsets_fit::leave_out`]): drafts on the drawing are measured from it. `None`
+    /// means the lowest keel among the stations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keel_datum: Option<f64>,
+}
+
+impl OffsetsTable {
+    /// The keel a draft on the drawing is measured from, model z: [`OffsetsTable::keel_datum`],
+    /// else the lowest keel among the stations.
+    pub fn keel_z(&self) -> f64 {
+        self.keel_datum.unwrap_or_else(|| {
+            self.stations
+                .iter()
+                .map(|st| st.keel_z)
+                .fold(f64::INFINITY, f64::min)
+        })
+    }
 }
 
 /// The two CSV layouts.
@@ -218,6 +236,7 @@ fn finish(
         stations,
         stem: by_z(stem),
         stern: by_z(stern),
+        keel_datum: None,
     })
 }
 
