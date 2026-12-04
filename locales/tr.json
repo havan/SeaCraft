@@ -541,6 +541,7 @@
   "export.linesplan_iges": "Endaze resmi IGES…",
   "export.linesplan_svg": "Endaze resmi SVG…",
   "export.obj": "Wavefront OBJ…",
+  "export.offsets_csv": "Ofset tablosu CSV…",
   "export.offsets_pdf": "Ofset tablosu PDF…",
   "export.ply": "PLY (ASCII)…",
   "export.stl": "STL (ikili)…",

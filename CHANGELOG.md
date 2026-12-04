@@ -11,7 +11,8 @@ Versions follow [semantic versioning](https://semver.org/), with `0.x` meaning t
   waterlines, buttocks, the sheer, full-length hard chines, stem and stern profiles, and units in metres,
   millimetres, feet or feet-inches-eighths; or the long layout `seacraft offsets --csv` writes, which now carries the
   keel, the sheer at the deck edge and the two end stations. The Offsets view's *Copy CSV* now copies the table in
-  the wide layout, end stations included, so a copy saved to a file imports as it is. SeaCraft builds a symmetric half-model and corrects it
+  the wide layout, end stations included, and File ▸ Export ▸ Offsets table CSV… writes the same file, so either
+  imports as it is. SeaCraft builds a symmetric half-model and corrects it
   until its refined surface passes through the readings, then reports how far each reading is from the fitted hull,
   station by station. That distance is the only claim the import makes: the hull is within it of the table, and the
   table is as good as the drawing it came from. Tumblehome is fitted. Readings that disagree with each other by more

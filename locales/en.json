@@ -541,6 +541,7 @@
   "export.linesplan_iges": "Linesplan IGES…",
   "export.linesplan_svg": "Linesplan SVG…",
   "export.obj": "Wavefront OBJ…",
+  "export.offsets_csv": "Offsets table CSV…",
   "export.offsets_pdf": "Offsets table PDF…",
   "export.ply": "PLY (ASCII)…",
   "export.stl": "STL (binary)…",

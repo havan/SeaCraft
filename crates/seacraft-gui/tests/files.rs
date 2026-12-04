@@ -49,6 +49,17 @@ fn every_export_format_writes_a_plausible_file() {
             }
             ExportKind::Linesplan => assert!(head.starts_with("<?xml"), "{head}"),
             ExportKind::OffsetsPdf => assert!(head.starts_with("%PDF-"), "{head}"),
+            // The table the import reads, as the Offsets view copies it: it opens as a hull.
+            ExportKind::OffsetsCsv => {
+                assert!(head.starts_with("baseline,"), "{head}");
+                let text = String::from_utf8(bytes.clone()).unwrap();
+                let table = seacraft_core::offsets_import::parse(&text).unwrap();
+                assert_eq!(
+                    table.stations.len(),
+                    21 + 2,
+                    "the view's stations and the ends"
+                );
+            }
             ExportKind::LinesplanDxf => assert!(head.starts_with("  0\nSECTION"), "{head}"),
             // The Start section is free text; the Global section follows.
             ExportKind::LinesplanIges | ExportKind::HullIges => {

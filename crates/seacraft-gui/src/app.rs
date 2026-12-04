@@ -454,10 +454,13 @@ pub enum ExportKind {
     LinesplanIges,
     /// The table of offsets as a printable PDF, in millimetres.
     OffsetsPdf,
+    /// The table of offsets as CSV, in the wide layout the import reads
+    /// ([`seacraft_core::offsets::csv_wide`]), as the Offsets view copies it.
+    OffsetsCsv,
 }
 
 impl ExportKind {
-    pub const ALL: [ExportKind; 10] = [
+    pub const ALL: [ExportKind; 11] = [
         ExportKind::Obj,
         ExportKind::Stl,
         ExportKind::ThreeMf,
@@ -468,6 +471,7 @@ impl ExportKind {
         ExportKind::LinesplanDxf,
         ExportKind::LinesplanIges,
         ExportKind::OffsetsPdf,
+        ExportKind::OffsetsCsv,
     ];
 
     pub fn label(self) -> &'static str {
@@ -489,6 +493,7 @@ impl ExportKind {
             ExportKind::LinesplanDxf => tr.s(Key::ExportLinesplanDxf),
             ExportKind::LinesplanIges => tr.s(Key::ExportLinesplanIges),
             ExportKind::OffsetsPdf => tr.s(Key::ExportOffsetsPdf),
+            ExportKind::OffsetsCsv => tr.s(Key::ExportOffsetsCsv),
         }
     }
 
@@ -504,6 +509,7 @@ impl ExportKind {
             ExportKind::LinesplanDxf => "dxf",
             ExportKind::LinesplanIges => "igs",
             ExportKind::OffsetsPdf => "pdf",
+            ExportKind::OffsetsCsv => "csv",
         }
     }
 
@@ -3976,6 +3982,21 @@ impl App {
             ExportKind::OffsetsPdf => {
                 let defaults = crate::commands::OffsetsParams::default();
                 return self.write_offsets_pdf(path, &defaults, false).map(|_| ());
+            }
+            // The Offsets view's default table, as its Copy CSV writes it.
+            ExportKind::OffsetsCsv => {
+                let defaults = crate::commands::OffsetsParams::default();
+                let tr = self.tr();
+                match crate::commands::offsets_in(crate::commands::ModelView::of(self), &defaults) {
+                    Ok(r) => write_atomic(
+                        path,
+                        crate::analysis_views::copy_csv(
+                            &crate::analysis_views::ViewResult::Offsets(r),
+                            tr,
+                        ),
+                    ),
+                    Err(e) => Err(std::io::Error::other(e)),
+                }
             }
         };
         self.log_export(kind.label_tr(self.tr()), path, written)
