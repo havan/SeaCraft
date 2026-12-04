@@ -96,13 +96,19 @@ pub fn parse_layout(text: &str, layout: Layout) -> Result<OffsetsTable, String> 
 /// Lines that carry data, numbered from 1 as an editor shows them.
 fn content_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.lines().enumerate().filter_map(|(i, l)| {
-        let l = l.trim();
+        // A spreadsheet's "CSV UTF-8" starts with a byte-order mark.
+        let l = l.trim_start_matches('\u{feff}').trim();
         (!l.is_empty() && !l.starts_with('#')).then_some((i + 1, l))
     })
 }
 
+/// The cells of a line, without the empty cells a spreadsheet pads short rows with.
 fn cells(line: &str) -> Vec<&str> {
-    line.split(',').map(str::trim).collect()
+    let mut c: Vec<&str> = line.split(',').map(str::trim).collect();
+    while c.len() > 1 && c.last().is_some_and(|l| l.is_empty()) {
+        c.pop();
+    }
+    c
 }
 
 /// An empty cell or `-`: not reached.
@@ -236,10 +242,12 @@ fn parse_long(text: &str) -> Result<OffsetsTable, String> {
     // Profile rows wait for the baseline, which may come later in the file.
     let mut profile_rows: Vec<(bool, f64, f64)> = Vec::new();
     for (n, line) in lines {
-        let c = cells(line);
-        if c.len() != 4 {
+        let mut c = cells(line);
+        if c.len() > 4 {
             return Err(format!("line {n}: expected 4 cells, found {}", c.len()));
         }
+        // Cells a spreadsheet left off the end are empty.
+        c.resize(4, "");
         let kind = c[0].to_ascii_lowercase();
         if is_blank(c[3]) {
             continue;
@@ -564,6 +572,19 @@ station_x,keel,sheer,sheer_hb,wl:0.25,wl:0.5,bt:0.125
             parse("station_x,keel,sheer,wl:0.1,wl:0.2,wl:0.3\n1.0,0,1,-,,0.3\n2,0,1,0.1,0.2,0.3\n")
                 .unwrap();
         assert_eq!(t.stations[0].half_breadths, vec![(0.3, 0.3)]);
+    }
+
+    /// A spreadsheet's "CSV UTF-8": a byte-order mark, CRLF, and short rows padded with empty cells.
+    #[test]
+    fn a_spreadsheet_csv_with_a_bom_and_padded_rows_parses() {
+        let wide = "\u{feff}units,m,,,\r\nbaseline,0,,,\r\nstation_x,keel,sheer,sheer_hb,wl:0.5\r\n0,0,1,0.5,0.4\r\n1,0,1,0.5,0.4\r\n2,0,1,0.5,,\r\n";
+        let t = parse(wide).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(t.stations.len(), 3);
+        assert!(t.stations[2].half_breadths.is_empty());
+        let long = "\u{feff}kind,station_x,ordinate,value\r\nkeel_height,0,,0\r\nsheer_height,0,,1\r\nkeel_height,1,,0\r\nsheer_height,1,,1\r\nhalf_breadth,1,0.5,0.3,,\r\nhalf_breadth,0,0.5,,\r\n";
+        let t = parse(long).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(t.stations[1].half_breadths, vec![(0.5, 0.3)]);
+        assert!(t.stations[0].half_breadths.is_empty());
     }
 
     #[test]
