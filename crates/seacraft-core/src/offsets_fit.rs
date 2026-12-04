@@ -1,0 +1,561 @@
+//! Fitting a control net to a table of offsets.
+//!
+//! The net is a symmetric half model (`y >= 0`): one column of control points per station, keel
+//! (row 0) to sheer (the last row), joined by quads as the example hulls are
+//! (`examples::station_grid`). Each station's section is the table's points in order around the
+//! section, a centripetal Catmull-Rom curve through them, resampled by arc length to the rows.
+//!
+//! A subdivision surface does not pass through its control points: refinement pulls them in. The
+//! fit corrects for that by progressive iterative approximation: every pass refines the net, and
+//! moves each control point by the gap between where it should be and where its own refined
+//! vertex landed (refined vertex `i` is control point `i`, `subdiv.rs`). The gap shrinks each pass;
+//! the fit stops when the largest is below `1e-5` of the length, or after `max_passes`.
+//!
+//! The hull is then measured as everything else is, on the refined mesh: each source point's
+//! distance to the fitted station section (`curves::station_polygons`), in the section plane.
+//! That is what [`FitReport`] says, and it is the only claim the fit makes: the hull is within
+//! that distance of the table, not of the boat the table was taken from.
+//!
+//! Ends: a stem or stern profile that reaches beyond the end station adds a column on the
+//! centreline along it; otherwise an end station wider than 1 mm is closed by a flat transom
+//! (one polygon to an apex on the centreline at the sheer, creased, as `demo.rs`), and a narrower
+//! one is put on the centreline. The hull is open at the sheer, as FREE!ship models usually are;
+//! `Hull` closes it with lids for the hydrostatics.
+
+use serde::Serialize;
+
+use crate::curves::station_polygons;
+use crate::examples::{add_oriented, crease_loop};
+use crate::hydro::Hull;
+use crate::math::Vec3;
+use crate::mesh::{Layer, Surface};
+use crate::offsets_import::{OffsetsTable, StationOffsets};
+use crate::subdiv::{evaluate, SubdivisionMode, SubdivisionOptions};
+
+/// How the net is built and fitted.
+#[derive(Debug, Clone, Copy)]
+pub struct FitOptions {
+    /// Control points per station, keel to sheer (at least 3).
+    pub rows: usize,
+    /// The refinement the fit is made for and measured on.
+    pub subdivision: SubdivisionOptions,
+    /// Most correction passes.
+    pub max_passes: usize,
+}
+
+impl Default for FitOptions {
+    fn default() -> Self {
+        Self {
+            rows: 16,
+            subdivision: SubdivisionOptions {
+                level: 3,
+                mode: SubdivisionMode::Loop,
+            },
+            max_passes: 60,
+        }
+    }
+}
+
+/// How close the fitted hull passes to one station's offsets.
+#[derive(Debug, Clone, Serialize)]
+pub struct StationFit {
+    /// Station position, model `x`.
+    pub x: f64,
+    /// Offsets measured: waterline, buttock and chine readings (not the keel and sheer, which
+    /// the net holds by construction). 0 for an end that lies on the centreline.
+    pub points: usize,
+    /// Largest distance from a reading to the fitted section, metres.
+    pub worst_m: f64,
+    /// Mean distance, metres.
+    pub mean_m: f64,
+}
+
+/// Something about the table a user should look at.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FitWarning {
+    /// A station with fewer than three readings besides its keel and sheer: the net between them
+    /// is a guess.
+    SparseStation { x: f64, points: usize },
+}
+
+/// What the fit reached.
+#[derive(Debug, Clone, Serialize)]
+pub struct FitReport {
+    pub stations: Vec<StationFit>,
+    /// Largest distance over every station, metres.
+    pub worst_m: f64,
+    /// Mean distance over every reading, metres.
+    pub mean_m: f64,
+    /// Correction passes made.
+    pub passes: usize,
+    /// Largest gap left between a control point's target and its refined vertex, metres.
+    pub vertex_gap_m: f64,
+    pub warnings: Vec<FitWarning>,
+}
+
+/// An end station narrower than this is put on the centreline; wider, it is a transom.
+const END_WIDTH_M: f64 = 1e-3;
+/// A profile must reach this far beyond the end station to add a column.
+const PROFILE_REACH_M: f64 = 1e-3;
+/// Readings that disagree by more than this are refused.
+const DISAGREE_M: f64 = 1e-3;
+/// Readings closer than this are one point.
+const SAME_POINT_M: f64 = 1e-6;
+/// Curve samples per span between readings.
+const SAMPLES_PER_SPAN: usize = 32;
+
+/// A point of a section, `(y, z)`.
+type Yz = (f64, f64);
+
+/// Fit a symmetric half-model net to `table`. See the module documentation.
+pub fn fit(table: &OffsetsTable, opts: &FitOptions) -> Result<(Surface, FitReport), String> {
+    let n = table.stations.len();
+    if n < 2 {
+        return Err("a table of offsets needs at least two stations".into());
+    }
+    if opts.rows < 3 {
+        return Err("the fit needs at least 3 rows".into());
+    }
+    if table.stations.iter().any(|s| !s.chines.is_empty()) {
+        return Err("chines are not supported yet".into());
+    }
+    let last = n - 1;
+    let collapsed = |i: usize| (i == 0 || i == last) && widest(&table.stations[i]) <= END_WIDTH_M;
+
+    // Sections, keel to sheer, as `rows` points each.
+    let mut columns: Vec<Vec<Vec3>> = Vec::with_capacity(n + 2);
+    for (i, st) in table.stations.iter().enumerate() {
+        let pts = section_points(st, collapsed(i))?;
+        let curve = smooth(&pts);
+        let rows = resample(&curve, opts.rows);
+        columns.push(
+            rows.into_iter()
+                .map(|(y, z)| Vec3::new(st.x, y, z))
+                .collect(),
+        );
+    }
+
+    // End profiles that reach beyond the end stations.
+    let aft_profile = profile_column(&table.stern, &table.stations[0], &columns[0], false);
+    let fwd_profile = profile_column(&table.stem, &table.stations[last], &columns[last], true);
+    let has_aft = aft_profile.is_some();
+    if let Some(c) = aft_profile {
+        columns.insert(0, c);
+    }
+    if let Some(c) = fwd_profile.clone() {
+        columns.push(c);
+    }
+
+    let mut s = Surface::new();
+    s.layers = vec![Layer {
+        name: "Hull".into(),
+        ..Layer::default()
+    }];
+    let idx: Vec<Vec<usize>> = columns
+        .iter()
+        .map(|c| c.iter().map(|&p| s.add_point(p)).collect())
+        .collect();
+    let mut targets: Vec<Option<Vec3>> = columns.iter().flatten().map(|&p| Some(p)).collect();
+    for i in 0..idx.len() - 1 {
+        for j in 0..opts.rows - 1 {
+            s.add_face(
+                vec![idx[i][j], idx[i][j + 1], idx[i + 1][j + 1], idx[i + 1][j]],
+                0,
+            );
+        }
+    }
+    // Transoms.
+    let mut rings = Vec::new();
+    let ends = [
+        (!has_aft && !collapsed(0), 0usize, -1.0),
+        (
+            fwd_profile.is_none() && !collapsed(last),
+            idx.len() - 1,
+            1.0,
+        ),
+    ];
+    for (closes, col, dir) in ends {
+        if !closes {
+            continue;
+        }
+        let top = columns[col][opts.rows - 1];
+        let apex = s.add_point(Vec3::new(top.x, 0.0, top.z));
+        targets.push(None);
+        let mut ring = idx[col].clone();
+        ring.push(apex);
+        rings.push(add_oriented(&mut s, ring, 0, Vec3::new(dir, 0.0, 0.0)));
+    }
+    s.initialize_trace();
+    for ring in &rings {
+        crease_loop(&mut s, ring);
+    }
+
+    let (passes, vertex_gap_m) = correct(&mut s, &targets, opts);
+    let x0 = columns.first().map_or(0.0, |c| min_x(c));
+    let x1 = columns.last().map_or(0.0, |c| max_x(c));
+    let beam = columns.iter().flatten().fold(0.0_f64, |m, p| m.max(p.y));
+    s.settings.name = "Imported offsets".into();
+    s.settings.length = x1 - x0;
+    s.settings.beam = 2.0 * beam;
+    s.settings.draft = 0.0;
+
+    let report = measure(&s, table, opts, passes, vertex_gap_m, &|i| collapsed(i));
+    Ok((s, report))
+}
+
+fn min_x(c: &[Vec3]) -> f64 {
+    c.iter().fold(f64::INFINITY, |m, p| m.min(p.x))
+}
+
+fn max_x(c: &[Vec3]) -> f64 {
+    c.iter().fold(f64::NEG_INFINITY, |m, p| m.max(p.x))
+}
+
+/// The widest reading of a station.
+fn widest(st: &StationOffsets) -> f64 {
+    st.half_breadths
+        .iter()
+        .map(|p| p.1)
+        .chain(st.buttocks.iter().map(|p| p.0))
+        .chain(st.sheer_half_breadth)
+        .fold(0.0, f64::max)
+}
+
+/// The readings that the report measures: waterlines, buttocks, chines, as `(y, z)`.
+fn readings(st: &StationOffsets) -> Vec<Yz> {
+    st.half_breadths
+        .iter()
+        .map(|&(z, y)| (y, z))
+        .chain(st.buttocks.iter().copied())
+        .chain(st.chines.iter().copied())
+        .collect()
+}
+
+/// A station's points in order around the section, keel first, checked for agreement.
+fn section_points(st: &StationOffsets, on_centreline: bool) -> Result<Vec<Yz>, String> {
+    let at = format!("station x = {:.3}", st.x);
+    if st.sheer_z <= st.keel_z {
+        return Err(format!("{at}: the sheer is not above the keel"));
+    }
+    let mut pts: Vec<Yz> = vec![(0.0, st.keel_z)];
+    pts.extend(readings(st));
+    if let Some(y) = st.sheer_half_breadth {
+        pts.push((y, st.sheer_z));
+    }
+    if pts
+        .iter()
+        .any(|&(y, z)| y < 0.0 || !y.is_finite() || !z.is_finite())
+    {
+        return Err(format!("{at}: a half-breadth is negative"));
+    }
+    if on_centreline {
+        for p in &mut pts {
+            p.0 = 0.0;
+        }
+    }
+    // Seen from a point on the centreline above the section, the readings go round in order.
+    let top = st.sheer_z + (st.sheer_z - st.keel_z);
+    let angle = |p: &Yz| p.0.atan2(top - p.1);
+    pts.sort_by(|a, b| angle(a).total_cmp(&angle(b)).then(a.1.total_cmp(&b.1)));
+    pts.dedup_by(|a, b| (a.0 - b.0).hypot(a.1 - b.1) < SAME_POINT_M);
+    // Keep the keel first even when a reading sits on the centreline below it.
+    if let Some(k) = pts.iter().position(|p| p.0 == 0.0 && p.1 == st.keel_z) {
+        let keel = pts.remove(k);
+        pts.insert(0, keel);
+    }
+    if !on_centreline {
+        check_agreement(st, &pts, &at)?;
+    }
+    Ok(pts)
+}
+
+/// Each waterline reading must be the outermost crossing at its height, and each buttock reading
+/// the lowest at its offset, of the polyline through all the readings. A reading that is not is a
+/// slip in the table (or a table this fit cannot read), and fitting it would bury the slip in a
+/// fair-looking hull.
+fn check_agreement(st: &StationOffsets, pts: &[Yz], at: &str) -> Result<(), String> {
+    for &(z, y) in &st.half_breadths {
+        let out = crossings(pts, |p| p.1 - z, |a, b, t| a.0 + (b.0 - a.0) * t)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if out > y + DISAGREE_M {
+            return Err(format!(
+                "{at}: the waterline at {z:.3} m gives half-breadth {y:.3} m, but the other offsets put the hull out to {out:.3} m there; check the table"
+            ));
+        }
+    }
+    for &(y, z) in &st.buttocks {
+        let low = crossings(pts, |p| p.0 - y, |a, b, t| a.1 + (b.1 - a.1) * t)
+            .fold(f64::INFINITY, f64::min);
+        if low < z - DISAGREE_M {
+            return Err(format!(
+                "{at}: the buttock at {y:.3} m gives height {z:.3} m, but the other offsets put the hull down to {low:.3} m there; check the table"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Where the polyline `pts` crosses the level `f = 0`, as `value(a, b, t)`.
+fn crossings<'a>(
+    pts: &'a [Yz],
+    f: impl Fn(&Yz) -> f64 + 'a,
+    value: impl Fn(&Yz, &Yz, f64) -> f64 + 'a,
+) -> impl Iterator<Item = f64> + 'a {
+    pts.windows(2).filter_map(move |w| {
+        let (fa, fb) = (f(&w[0]), f(&w[1]));
+        if fa == fb {
+            return (fa == 0.0).then(|| value(&w[0], &w[1], 0.0).max(value(&w[0], &w[1], 1.0)));
+        }
+        let t = fa / (fa - fb);
+        (0.0..=1.0).contains(&t).then(|| value(&w[0], &w[1], t))
+    })
+}
+
+/// A centripetal Catmull-Rom curve through `pts`, densely sampled. Two points give a line.
+fn smooth(pts: &[Yz]) -> Vec<Yz> {
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let m = pts.len();
+    let get = |i: isize| -> Yz {
+        if i < 0 {
+            // Reflect the second point through the first.
+            (2.0 * pts[0].0 - pts[1].0, 2.0 * pts[0].1 - pts[1].1)
+        } else if i as usize >= m {
+            (
+                2.0 * pts[m - 1].0 - pts[m - 2].0,
+                2.0 * pts[m - 1].1 - pts[m - 2].1,
+            )
+        } else {
+            pts[i as usize]
+        }
+    };
+    let knot = |a: Yz, b: Yz| (a.0 - b.0).hypot(a.1 - b.1).sqrt().max(1e-12);
+    let mut out = vec![pts[0]];
+    for i in 0..m - 1 {
+        let (p0, p1, p2, p3) = (
+            get(i as isize - 1),
+            get(i as isize),
+            get(i as isize + 1),
+            get(i as isize + 2),
+        );
+        let t0 = 0.0;
+        let t1 = t0 + knot(p0, p1);
+        let t2 = t1 + knot(p1, p2);
+        let t3 = t2 + knot(p2, p3);
+        let lerp = |a: Yz, b: Yz, ta: f64, tb: f64, t: f64| -> Yz {
+            let w = (t - ta) / (tb - ta);
+            (a.0 + (b.0 - a.0) * w, a.1 + (b.1 - a.1) * w)
+        };
+        for k in 1..=SAMPLES_PER_SPAN {
+            let t = t1 + (t2 - t1) * k as f64 / SAMPLES_PER_SPAN as f64;
+            let a1 = lerp(p0, p1, t0, t1, t);
+            let a2 = lerp(p1, p2, t1, t2, t);
+            let a3 = lerp(p2, p3, t2, t3, t);
+            let b1 = lerp(a1, a2, t0, t2, t);
+            let b2 = lerp(a2, a3, t1, t3, t);
+            out.push(lerp(b1, b2, t1, t2, t));
+        }
+    }
+    out
+}
+
+/// `n` points spread evenly by arc length along the polyline, ends included.
+fn resample(poly: &[Yz], n: usize) -> Vec<Yz> {
+    let mut acc = vec![0.0];
+    for w in poly.windows(2) {
+        acc.push(acc[acc.len() - 1] + (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1));
+    }
+    let total = acc[acc.len() - 1];
+    if poly.len() < 2 || total <= 0.0 {
+        return vec![poly[0]; n];
+    }
+    (0..n)
+        .map(|k| {
+            let s = total * k as f64 / (n - 1) as f64;
+            let i = acc.partition_point(|&a| a <= s).clamp(1, poly.len() - 1);
+            let span = acc[i] - acc[i - 1];
+            let t = if span > 0.0 {
+                ((s - acc[i - 1]) / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (a, b) = (poly[i - 1], poly[i]);
+            (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+        })
+        .collect()
+}
+
+/// A column on the centreline along an end profile `(z, x)` that reaches beyond the end station,
+/// its rows at heights spread as the end station's are.
+fn profile_column(
+    profile: &[(f64, f64)],
+    end: &StationOffsets,
+    end_column: &[Vec3],
+    forward: bool,
+) -> Option<Vec<Vec3>> {
+    if profile.len() < 2 {
+        return None;
+    }
+    let beyond = if forward {
+        profile
+            .iter()
+            .map(|p| p.1 - end.x)
+            .fold(f64::NEG_INFINITY, f64::max)
+    } else {
+        profile
+            .iter()
+            .map(|p| end.x - p.1)
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    if beyond <= PROFILE_REACH_M {
+        return None;
+    }
+    let (z0, z1) = (profile[0].0, profile[profile.len() - 1].0);
+    let x_at = |z: f64| -> f64 {
+        let i = profile
+            .partition_point(|p| p.0 <= z)
+            .clamp(1, profile.len() - 1);
+        let (a, b) = (profile[i - 1], profile[i]);
+        if b.0 > a.0 {
+            let t = ((z - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+            a.1 + (b.1 - a.1) * t
+        } else {
+            a.1
+        }
+    };
+    let depth = end.sheer_z - end.keel_z;
+    Some(
+        end_column
+            .iter()
+            .map(|p| {
+                let f = ((p.z - end.keel_z) / depth).clamp(0.0, 1.0);
+                let z = z0 + f * (z1 - z0);
+                Vec3::new(x_at(z), 0.0, z)
+            })
+            .collect(),
+    )
+}
+
+/// Progressive iterative approximation: move each control point by the gap between its target
+/// and its refined vertex until the gaps are small. Returns the passes made and the last gap.
+fn correct(s: &mut Surface, targets: &[Option<Vec3>], opts: &FitOptions) -> (usize, f64) {
+    let (lo, hi) = s.extents();
+    let tol = 1e-5 * (hi.x - lo.x).max(1e-3);
+    let mut best: (f64, Vec<Vec3>) = (f64::INFINITY, Vec::new());
+    let mut passes = 0;
+    loop {
+        let m = evaluate(s, opts.subdivision);
+        let gap = targets
+            .iter()
+            .enumerate()
+            .filter_map(|(k, t)| t.map(|t| (t - m.verts[k]).length()))
+            .fold(0.0, f64::max);
+        if gap < best.0 {
+            best = (gap, s.points.iter().map(|p| p.p).collect());
+        }
+        if gap < tol || passes >= opts.max_passes {
+            break;
+        }
+        for (k, t) in targets.iter().enumerate() {
+            if let Some(t) = t {
+                let p = &mut s.points[k].p;
+                *p += *t - m.verts[k];
+            }
+        }
+        passes += 1;
+    }
+    for (p, b) in s.points.iter_mut().zip(&best.1) {
+        p.p = *b;
+    }
+    (passes, best.0)
+}
+
+/// Each reading's distance to the fitted section at its station, on the refined mesh.
+fn measure(
+    s: &Surface,
+    table: &OffsetsTable,
+    opts: &FitOptions,
+    passes: usize,
+    vertex_gap_m: f64,
+    collapsed: &dyn Fn(usize) -> bool,
+) -> FitReport {
+    let hull = Hull::new(s, opts.subdivision);
+    let last = table.stations.len() - 1;
+    let mut stations = Vec::with_capacity(table.stations.len());
+    let mut warnings = Vec::new();
+    let (mut worst_m, mut sum, mut count) = (0.0_f64, 0.0, 0usize);
+    for (i, st) in table.stations.iter().enumerate() {
+        if collapsed(i) {
+            stations.push(StationFit {
+                x: st.x,
+                points: 0,
+                worst_m: 0.0,
+                mean_m: 0.0,
+            });
+            continue;
+        }
+        let pts = readings(st);
+        if pts.len() < 3 {
+            warnings.push(FitWarning::SparseStation {
+                x: st.x,
+                points: pts.len(),
+            });
+        }
+        // A plane lying in a transom face has no section: cut 1 mm inside.
+        let x = match i {
+            0 => st.x + 1e-3,
+            i if i == last => st.x - 1e-3,
+            _ => st.x,
+        };
+        let (_, polys) = station_polygons(&hull, x);
+        let (mut w, mut sm) = (0.0_f64, 0.0);
+        for &(y, z) in &pts {
+            let d = distance_to(&polys, y, z);
+            w = w.max(d);
+            sm += d;
+        }
+        worst_m = worst_m.max(w);
+        sum += sm;
+        count += pts.len();
+        stations.push(StationFit {
+            x: st.x,
+            points: pts.len(),
+            worst_m: w,
+            mean_m: if pts.is_empty() {
+                0.0
+            } else {
+                sm / pts.len() as f64
+            },
+        });
+    }
+    FitReport {
+        stations,
+        worst_m,
+        mean_m: if count > 0 { sum / count as f64 } else { 0.0 },
+        passes,
+        vertex_gap_m,
+        warnings,
+    }
+}
+
+/// Distance in the section plane from `(y, z)` to the nearest edge of the polylines.
+fn distance_to(polys: &[Vec<Vec3>], y: f64, z: f64) -> f64 {
+    let mut best = f64::INFINITY;
+    for p in polys {
+        let n = p.len();
+        for i in 0..n {
+            let (a, b) = (p[i], p[(i + 1) % n]);
+            let (dy, dz) = (b.y - a.y, b.z - a.z);
+            let l2 = dy * dy + dz * dz;
+            let t = if l2 > 0.0 {
+                (((y - a.y) * dy + (z - a.z) * dz) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            best = best.min((a.y + t * dy - y).hypot(a.z + t * dz - z));
+        }
+    }
+    best
+}

@@ -1,0 +1,198 @@
+//! The offsets fit against tables written from closed forms, never from SeaCraft geometry.
+//!
+//! Oracles: `docs/oracles.md` §56 (the Wigley closed forms of §44, reached through a table).
+
+use seacraft_core::hydro::{Hull, HydroOptions, Hydrostatics};
+use seacraft_core::offsets_fit::{fit, FitOptions, FitWarning};
+use seacraft_core::offsets_import::{OffsetsTable, StationOffsets};
+use seacraft_core::Surface;
+
+const L: f64 = 10.0;
+const B: f64 = 1.0;
+const T: f64 = 0.625;
+const D: f64 = 1.0;
+
+/// Wigley's half-breadth (`examples/wigley.rs`): parabolic below T, wall-sided above.
+fn wigley_y(x: f64, z: f64) -> f64 {
+    let xi = 2.0 * x / L - 1.0;
+    let zeta = ((T - z) / T).max(0.0);
+    0.5 * B * (1.0 - xi * xi) * (1.0 - zeta * zeta)
+}
+
+fn wigley_table(xs: &[f64], wls: &[f64], profiles: bool) -> OffsetsTable {
+    let stations = xs
+        .iter()
+        .map(|&x| StationOffsets {
+            x,
+            keel_z: 0.0,
+            sheer_z: D,
+            sheer_half_breadth: Some(wigley_y(x, D)),
+            half_breadths: wls.iter().map(|&z| (z, wigley_y(x, z))).collect(),
+            buttocks: vec![],
+            chines: vec![],
+        })
+        .collect();
+    let (stem, stern) = if profiles {
+        (vec![(0.0, L), (D, L)], vec![(0.0, 0.0), (D, 0.0)])
+    } else {
+        (vec![], vec![])
+    };
+    OffsetsTable {
+        stations,
+        stem,
+        stern,
+    }
+}
+
+fn steps(from: f64, to: f64, step: f64) -> Vec<f64> {
+    let n = ((to - from) / step).round() as usize;
+    (0..=n).map(|i| from + step * i as f64).collect()
+}
+
+/// Upright hydrostatics at `draft`, midship section at the middle of the waterline.
+fn measure(s: &Surface, draft: f64) -> Hydrostatics {
+    let opts0 = FitOptions::default();
+    let hull = Hull::new(s, opts0.subdivision);
+    let mut opts = HydroOptions::from_surface(s, opts0.subdivision);
+    opts.draft = draft;
+    opts.mainframe_x = None;
+    let first = hull.hydrostatics(&opts);
+    opts.mainframe_x = Some(first.wl_aft_x + 0.5 * first.lwl);
+    hull.hydrostatics(&opts)
+}
+
+fn rel(got: f64, want: f64) -> f64 {
+    (got - want).abs() / want.abs()
+}
+
+fn assert_wigley(s: &Surface, case: &str) {
+    let h = measure(s, T);
+    let v = 4.0 / 9.0 * L * B * T;
+    println!(
+        "{case}: V {:.5} ({:+.3} %) Cb {:.5} BWL {:.5} LWL {:.5}",
+        h.volume_m3,
+        100.0 * (h.volume_m3 - v) / v,
+        h.block_coefficient,
+        h.bwl,
+        h.lwl
+    );
+    assert!(
+        rel(h.volume_m3, v) < 0.001,
+        "{case}: volume {}",
+        h.volume_m3
+    );
+    assert!(
+        (h.block_coefficient - 4.0 / 9.0).abs() < 5e-4,
+        "{case}: Cb {}",
+        h.block_coefficient
+    );
+    assert!(rel(h.bwl, B) < 5e-4, "{case}: BWL {}", h.bwl);
+    assert!(rel(h.lwl, L) < 5e-4, "{case}: LWL {}", h.lwl);
+}
+
+#[test]
+fn wigley_from_its_equation_with_closed_ends() {
+    let table = wigley_table(&steps(0.0, L, 0.5), &steps(0.0625, D, 0.0625), false);
+    let (s, _) = fit(&table, &FitOptions::default()).unwrap();
+    assert_wigley(&s, "closed ends");
+}
+
+#[test]
+fn wigley_from_its_equation_with_end_profiles() {
+    let table = wigley_table(&steps(0.5, L - 0.5, 0.5), &steps(0.0625, D, 0.0625), true);
+    let (s, _) = fit(&table, &FitOptions::default()).unwrap();
+    assert_wigley(&s, "end profiles");
+}
+
+#[test]
+fn report_says_how_far_the_table_is() {
+    let table = wigley_table(&steps(0.0, L, 0.5), &steps(0.0625, D, 0.0625), false);
+    let (_, r) = fit(&table, &FitOptions::default()).unwrap();
+    println!(
+        "report: worst {:.5} mean {:.5} passes {} gap {:.2e}",
+        r.worst_m, r.mean_m, r.passes, r.vertex_gap_m
+    );
+    assert!(r.worst_m < 0.001, "worst {}", r.worst_m);
+    assert!(r.vertex_gap_m < 1e-4, "gap {}", r.vertex_gap_m);
+    assert_eq!(r.stations.len(), table.stations.len());
+    // The two ends lie on the centreline: a line, not a section to measure.
+    let inner = &r.stations[1..r.stations.len() - 1];
+    assert!(inner.iter().all(|st| st.points > 0));
+    assert_eq!(r.stations[0].points, 0);
+}
+
+#[test]
+fn fit_needs_two_stations() {
+    let table = wigley_table(&[5.0], &[0.25, 0.5], false);
+    let e = fit(&table, &FitOptions::default()).unwrap_err();
+    assert!(e.contains("two stations"), "{e}");
+}
+
+#[test]
+fn sparse_station_is_warned() {
+    let mut table = wigley_table(&steps(0.0, L, 1.0), &steps(0.125, D, 0.125), false);
+    table.stations[5].half_breadths.truncate(1);
+    let (_, r) = fit(&table, &FitOptions::default()).unwrap();
+    assert!(r.warnings.iter().any(|w| matches!(
+        w,
+        FitWarning::SparseStation { x, points: 1 } if (*x - 5.0).abs() < 1e-9
+    )));
+}
+
+/// A waterline cell that disagrees with the other offsets (a typing slip, 0.1 for 0.41) is refused,
+/// naming the station and the waterline.
+#[test]
+fn fit_refuses_offsets_that_disagree() {
+    let mut table = wigley_table(&steps(0.0, L, 1.0), &steps(0.125, D, 0.125), false);
+    let st = &mut table.stations[2];
+    // Waterline 0.5 m says 0.1, but the waterlines below and above it are near 0.3.
+    st.half_breadths[3] = (0.5, 0.1);
+    let e = fit(&table, &FitOptions::default()).unwrap_err();
+    assert!(e.contains("2.000") && e.contains("0.500"), "{e}");
+}
+
+/// A box-like table: both ends are transoms, closed by a creased face.
+#[test]
+fn transom_end_is_closed_and_creased() {
+    let stations = steps(0.0, 4.0, 0.5)
+        .into_iter()
+        .map(|x| StationOffsets {
+            x,
+            keel_z: 0.0,
+            sheer_z: 1.0,
+            sheer_half_breadth: Some(0.5),
+            half_breadths: steps(0.25, 0.75, 0.25)
+                .into_iter()
+                .map(|z| (z, 0.5))
+                .collect(),
+            buttocks: vec![(0.25, 0.0), (0.5, 0.0)],
+            chines: vec![],
+        })
+        .collect();
+    let table = OffsetsTable {
+        stations,
+        stem: vec![],
+        stern: vec![],
+    };
+    let (s, _) = fit(&table, &FitOptions::default()).unwrap();
+    let aft = s
+        .faces
+        .iter()
+        .position(|f| f.len() > 4 && f.iter().all(|&p| s.points[p].p.x.abs() < 1e-6))
+        .expect("a transom face at x = 0");
+    let ring = &s.faces[aft];
+    for k in 0..ring.len() {
+        let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+        let e = s
+            .edges
+            .iter()
+            .find(|e| (e.a == a && e.b == b) || (e.a == b && e.b == a))
+            .unwrap();
+        assert!(e.crease, "transom edge {a}-{b} not creased");
+    }
+    // The bilge corner is not creased, so the fit rounds it: 2.1 % short of 4 x 1 x 0.5 when
+    // measured (frozen SeaCraft output, not an oracle); this test is about the transom.
+    let h = measure(&s, 0.5);
+    println!("box: V {:.5}", h.volume_m3);
+    assert!(rel(h.volume_m3, 2.0) < 0.03, "box volume {}", h.volume_m3);
+}

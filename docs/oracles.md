@@ -2228,3 +2228,33 @@ within 0.5 %.
 Not published: recorded from SeaCraft on 2026-11-26 to catch a change. The curve's shape (least near the aft end,
 highest amidships, a second low near the forward quarter) agrees with Gillmer & Johnson's remark (glossary, p. 304)
 that the floodable length "is usually greatest amidships and least near the quarter length".
+
+---
+
+## 56. Offsets Fit: Wigley from Its Equation
+
+### Formula
+A table of offsets written from the Wigley hull's equation (§44: $y = \frac{B}{2}(1-\xi^2)(1-\zeta^2)$ below
+$T$, wall-sided above it; $L = 10$, $B = 1$, $T = 0.625$, $D = 1$ m), read by `offsets_fit::fit` (16 rows, level 3
+Loop), must give back the closed forms at $T$: $\nabla = \frac{4}{9} L B T = 2.7778$ m³, $C_B = 4/9$,
+$BWL = B$, $LWL = L$. The table is written by the test from the equation, never from SeaCraft geometry.
+
+### Tests
+`crates/seacraft-core/tests/offsets_fit.rs`:
+
+- `wigley_from_its_equation_with_closed_ends`: 21 stations at $x = 0, 0.5, \dots, 10$ (the ends have no breadth),
+  waterlines every 0.0625 m to $D$. Measured 2026-12-04: $\nabla = 2.77680$ m³ (−0.035 %), $C_B = 0.44434$,
+  $BWL = 0.99988$ m, $LWL = 10.000$ m. Asserted: $\nabla$ within 0.1 %, $C_B$ within $5 \times 10^{-4}$, $BWL$ and
+  $LWL$ within 0.05 %.
+- `wigley_from_its_equation_with_end_profiles`: stations $x = 0.5 \dots 9.5$ and vertical stem and stern profiles
+  at $x = 10$ and $0$. Measured: $\nabla$ −0.033 %, same tolerances.
+- `report_says_how_far_the_table_is`: the fit's own report for the first case: worst distance from a reading to
+  the fitted section 0.35 mm (asserted below 1 mm), mean 0.05 mm, 4 correction passes, last vertex gap
+  $5.9 \times 10^{-5}$ m (asserted below $10^{-4}$).
+
+With the correction passes turned off (`max_passes = 0`) the volume is 1.09 % low and the first three tests fail;
+§44's example records the same inward pull (1.2 % low without its row scales).
+
+### Provenance
+The closed forms of §44 (Kajitani et al., 1983, as read there); the measured values are SeaCraft output recorded
+on 2026-12-04.
