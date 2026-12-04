@@ -282,6 +282,26 @@ fn v_bottom_prism_with_transoms() {
     assert!(chine.iter().all(|&c| c), "every chine edge creased");
 }
 
+/// A station that gives nothing between its keel and sheer heights, or no half-breadth at the
+/// sheer, is refused with its `x`: the fit would invent the section (a hull pinched to a point,
+/// or one that stops at the top waterline).
+#[test]
+fn a_station_without_its_section_is_refused() {
+    let base = wigley_table(&steps(0.0, L, 1.0), &steps(0.125, D, 0.125), false);
+    let mut empty = base.clone();
+    empty.stations[4].half_breadths.clear();
+    empty.stations[4].sheer_half_breadth = None;
+    let mut no_sheer = base.clone();
+    no_sheer.stations[4].sheer_half_breadth = None;
+    no_sheer.stations[4].half_breadths.retain(|r| r.0 <= 0.5);
+    let mut bare = base.clone();
+    bare.stations[4].half_breadths.clear();
+    for (what, t) in [("empty", empty), ("no sheer half-breadth", no_sheer), ("bare", bare)] {
+        let e = fit(&t, &FitOptions::default()).err().unwrap_or_else(|| panic!("{what}: fitted"));
+        assert!(e.contains("x = 4.000"), "{what}: {e}");
+    }
+}
+
 /// Chines that meet (two at one point, one on the keel or at the sheer) are refused with the
 /// station, never a panic: meeting chines are the obvious stand-in for a chine that ends partway.
 #[test]

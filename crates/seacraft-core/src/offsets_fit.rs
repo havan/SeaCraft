@@ -337,6 +337,18 @@ fn section_pieces(
     if st.sheer_z <= st.keel_z {
         return Err(format!("{at}: the sheer is not above the keel"));
     }
+    if !on_centreline {
+        if st.sheer_half_breadth.is_none() {
+            return Err(format!(
+                "{at}: no half-breadth at the sheer (sheer_half_breadth, or sheer_hb in the wide layout); without it the hull would stop at the top reading"
+            ));
+        }
+        if readings(st).is_empty() {
+            return Err(format!(
+                "{at}: no half-breadths, buttocks or chines between the keel and the sheer; the section there would be invented"
+            ));
+        }
+    }
     // Each point with its chine number, if it is a chine.
     let mut pts: Vec<(Yz, Option<usize>)> = vec![((0.0, st.keel_z), None)];
     pts.extend(st.half_breadths.iter().map(|&(z, y)| ((y, z), None)));
