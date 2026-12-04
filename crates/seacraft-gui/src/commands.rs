@@ -155,22 +155,8 @@ pub struct ImportResult {
     pub layers: usize,
 }
 
-/// Replace the model with a hull fitted to `table` (`offsets_fit::fit`), with the design draft
-/// `draft`, measured from the table's keel, when given (`FitReport::draft_from_table`).
-pub fn import_offsets(
-    app: &mut App,
-    table: &seacraft_core::offsets_import::OffsetsTable,
-    opts: &seacraft_core::offsets_fit::FitOptions,
-    draft: Option<f64>,
-) -> Result<ImportResult, String> {
-    let (mut surface, report) = seacraft_core::offsets_fit::fit(table, opts)?;
-    if let Some(d) = draft {
-        surface.settings.draft = report.draft_from_table(d);
-    }
-    Ok(install_imported(app, surface, report))
-}
-
-/// Install a hull the fit already built (the window's import job), as [`import_offsets`] does.
+/// Install a hull the fit already built (the window's import job, for File > New > From a table
+/// of offsets and `model.import_offsets`).
 pub fn install_imported(
     app: &mut App,
     surface: seacraft_core::Surface,

@@ -3379,7 +3379,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 json!({
                     "csv": {"type": "string", "description": "The table's text (CSV, long or wide layout)"},
                     "path": {"type": "string", "description": "A CSV file holding the table (when `csv` is not given)"},
-                    "rows": integer("Control points per station, keel to sheer (default 16)"),
+                    "rows": integer("Control points per station, keel to sheer (default 16, at most 64)"),
                     "draft": number("Design draft in metres, measured from the table's keel as on the drawing; saved converted to SeaCraft's datum, the lowest control point (the reply's keel_below_table_m)"),
                 }),
                 &[],

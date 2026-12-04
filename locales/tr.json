@@ -915,6 +915,7 @@
   "log.floodable_svg_saved": "Su alabilir boy grafiği yazıldı: {path}",
   "log.gpu_hull_failed": "Görünüm daha yavaş çizimde kalıyor: GPU tekne çizimi başarısız oldu ({message}).",
   "log.gpu_hull_fallback": "Görünüm bu ağ için daha yavaş çizime dönüyor: {message}",
+  "log.import_offsets_busy": "Bir ofset tablosuna zaten tekne oturtuluyor; bitmesini bekleyin.",
   "log.import_offsets_failed": "{path} ofset tablosuna tekne oturtulamadı: {error}",
   "log.import_offsets_stale": "{path} tablosuna tekne oturtulurken model değişti; oturtulan tekne yüklenmedi.",
   "log.job_failed": "{what} başarısız: {error}",

@@ -576,6 +576,19 @@ struct ModelState {
     saved_state: Option<(String, Project)>,
 }
 
+/// A table of offsets being fitted off the window thread.
+struct ImportJob {
+    /// Where the table came from, for the log: its path, or the control method.
+    source: String,
+    /// The model's name: the table file's stem.
+    name: Option<String>,
+    /// The design draft, measured from the table's keel.
+    draft: Option<f64>,
+    /// A control request's reply, sent when the fit is installed or dropped.
+    reply: Option<std::sync::mpsc::Sender<serde_json::Value>>,
+    job: Job<ImportedOffsets>,
+}
+
 /// A hull fitted to a table of offsets, as the window's import job returns it.
 struct ImportedOffsets {
     surface: Surface,
@@ -1207,7 +1220,7 @@ pub struct App {
     /// A design report being written on a worker thread, and its path.
     report_job: Option<(PathBuf, Job<()>)>,
     /// File > New > From a table of offsets: the table's path and the fit running off the window.
-    import_job: Option<(PathBuf, Job<ImportedOffsets>)>,
+    import_job: Option<ImportJob>,
     /// A wave-pattern image being encoded and written.
     wave_image_job: Option<(PathBuf, Job<()>)>,
     /// The File > Builder templates window is open.
@@ -7353,10 +7366,27 @@ impl App {
             },
             ..Default::default()
         };
-        self.set_status(tr.fmt(
-            Key::StatusImportFitting,
-            &[("path", &path.display().to_string())],
-        ));
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        self.start_import_job(table, opts, path.display().to_string(), name, None, None)
+    }
+
+    /// Start fitting `table` off the window thread; [`Self::poll_import`] installs the result. One
+    /// fit at a time: a second is refused while one runs.
+    pub fn start_import_job(
+        &mut self,
+        table: seacraft_core::offsets_import::OffsetsTable,
+        opts: seacraft_core::offsets_fit::FitOptions,
+        source: String,
+        name: Option<String>,
+        draft: Option<f64>,
+        reply: Option<std::sync::mpsc::Sender<serde_json::Value>>,
+    ) -> Result<(), String> {
+        use seacraft_core::i18n::Key;
+        let tr = self.tr();
+        if self.import_job.is_some() {
+            return Err(tr.s(Key::LogImportOffsetsBusy).to_owned());
+        }
+        self.set_status(tr.fmt(Key::StatusImportFitting, &[("path", &source)]));
         let stations = table.stations.len();
         let job = Job::spawn(self.revision, move || {
             let (surface, report) = seacraft_core::offsets_fit::fit(&table, &opts)?;
@@ -7366,7 +7396,13 @@ impl App {
                 stations,
             })
         });
-        self.import_job = Some((path.to_path_buf(), job));
+        self.import_job = Some(ImportJob {
+            source,
+            name,
+            draft,
+            reply,
+            job,
+        });
         Ok(())
     }
 
@@ -7381,43 +7417,53 @@ impl App {
     }
 
     /// Install a finished fit as the model, unless the model changed while it ran: the fit then
-    /// replaces nothing, and the log says so.
+    /// replaces nothing, and the log (and a control request's reply) says so.
     fn poll_import(&mut self, ctx: &egui::Context) {
-        let Some((path, job)) = &self.import_job else {
+        let Some(running) = &self.import_job else {
             return;
         };
         use seacraft_core::i18n::Key;
         let tr = self.tr();
-        let path = path.display().to_string();
-        let stale = job.revision() != self.revision;
-        match job.poll() {
+        let stale = running.job.revision() != self.revision;
+        let outcome = match running.job.poll() {
             crate::jobs::Poll::Running => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 return;
             }
-            crate::jobs::Poll::Failed(e) => {
-                self.log(
-                    Level::Error,
-                    tr.fmt(
-                        Key::LogImportOffsetsFailed,
-                        &[("path", &path), ("error", &e)],
-                    ),
+            crate::jobs::Poll::Failed(e) => Err(e),
+            crate::jobs::Poll::Done(done) => Ok(done),
+        };
+        let ImportJob {
+            source,
+            name,
+            draft,
+            reply,
+            ..
+        } = self.import_job.take().expect("a running import");
+        let answer = match outcome {
+            Err(e) => {
+                let msg = tr.fmt(
+                    Key::LogImportOffsetsFailed,
+                    &[("path", &source), ("error", &e)],
                 );
+                self.log(Level::Error, msg.clone());
+                serde_json::json!({ "ok": false, "error": msg })
             }
-            crate::jobs::Poll::Done(_) if stale => {
-                self.log(
-                    Level::Warning,
-                    tr.fmt(Key::LogImportOffsetsStale, &[("path", &path)]),
-                );
+            Ok(_) if stale => {
+                let msg = tr.fmt(Key::LogImportOffsetsStale, &[("path", &source)]);
+                self.log(Level::Warning, msg.clone());
+                serde_json::json!({ "ok": false, "error": msg })
             }
-            crate::jobs::Poll::Done(done) => {
-                let ImportedOffsets {
-                    mut surface,
-                    report,
-                    stations,
-                } = done;
-                if let Some(stem) = std::path::Path::new(&path).file_stem() {
-                    surface.settings.name = stem.to_string_lossy().into_owned();
+            Ok(ImportedOffsets {
+                mut surface,
+                report,
+                stations,
+            }) => {
+                if let Some(name) = name {
+                    surface.settings.name = name;
+                }
+                if let Some(d) = draft {
+                    surface.settings.draft = report.draft_from_table(d);
                 }
                 let result = crate::commands::install_imported(self, surface, report);
                 for w in &result.report.warnings {
@@ -7434,9 +7480,12 @@ impl App {
                         ],
                     ),
                 );
+                serde_json::json!({ "ok": true, "result": result })
             }
+        };
+        if let Some(reply) = reply {
+            let _ = reply.send(answer);
         }
-        self.import_job = None;
     }
 
     /// Collect a finished report job, if any.

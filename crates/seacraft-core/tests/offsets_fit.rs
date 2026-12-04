@@ -377,10 +377,25 @@ fn a_cell_far_outside_the_section_is_refused() {
     let r = &mut table.stations[2].half_breadths[6];
     assert_eq!(r.0, 0.875);
     r.1 *= 10.0;
-    let e = fit(&table, &FitOptions::default())
-        .err()
-        .expect("the stray cell is refused");
+    let Err(e) = fit(&table, &FitOptions::default()) else {
+        panic!("the stray cell is refused");
+    };
     assert!(e.contains("x = 2.000"), "{e}");
+}
+
+/// More rows than [`MAX_ROWS`] are refused: such a fit takes minutes and gains nothing a table's
+/// readings can show.
+#[test]
+fn fit_refuses_too_many_rows() {
+    let table = wigley_table(&steps(0.0, L, 1.0), &steps(0.125, D, 0.125), false);
+    let opts = FitOptions {
+        rows: seacraft_core::offsets_fit::MAX_ROWS + 1,
+        ..FitOptions::default()
+    };
+    let Err(e) = fit(&table, &opts) else {
+        panic!("refused");
+    };
+    assert!(e.contains("64"), "{e}");
 }
 
 /// A station that gives nothing between its keel and sheer heights, or no half-breadth at the

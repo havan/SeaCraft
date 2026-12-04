@@ -267,7 +267,7 @@ struct ImportOffsetsArgs {
     /// Output .fef path
     #[arg(short, long, default_value = "imported.fef")]
     output: PathBuf,
-    /// Control points per station, keel to sheer
+    /// Control points per station, keel to sheer (at most 64)
     #[arg(long, default_value_t = 16)]
     rows: usize,
     /// Design draft in metres, measured from the table's keel as on the drawing; saved in the model

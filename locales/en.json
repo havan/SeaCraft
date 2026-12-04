@@ -915,6 +915,7 @@
   "log.floodable_svg_saved": "Floodable length plot written to {path}",
   "log.gpu_hull_failed": "The viewport keeps the slower drawing: the GPU hull failed ({message}).",
   "log.gpu_hull_fallback": "The viewport falls back to the slower drawing for this mesh: {message}",
+  "log.import_offsets_busy": "A table of offsets is already being fitted; wait for it to finish.",
   "log.import_offsets_failed": "The table of offsets {path} could not be fitted: {error}",
   "log.import_offsets_stale": "The model changed while the hull was being fitted to {path}; the fitted hull was not installed.",
   "log.job_failed": "{what} failed: {error}",

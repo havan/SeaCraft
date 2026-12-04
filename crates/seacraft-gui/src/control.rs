@@ -44,8 +44,13 @@ const WORKER_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a connection waits for the reply to `method`.
 fn reply_timeout(method: &str) -> Duration {
     match method {
-        "build.templates" | "build.panels" | "build.materials" | "stability.heel"
-        | "heel_equilibrium" | "damage.floodable" => WORKER_TIMEOUT,
+        "build.templates"
+        | "build.panels"
+        | "build.materials"
+        | "stability.heel"
+        | "heel_equilibrium"
+        | "damage.floodable"
+        | "model.import_offsets" => WORKER_TIMEOUT,
         _ => REPLY_TIMEOUT,
     }
 }
@@ -747,6 +752,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context, req: &ControlRequest) -> Optio
             "build.panels" => build_panels(app, p, &req.reply),
             "build.materials" => build_materials(app, p, &req.reply),
             "damage.floodable" => damage_floodable(app, p, &req.reply),
+            "model.import_offsets" => import_offsets(app, p, &req.reply),
             "stability.heel" | "heel_equilibrium" => stability_heel(app, p, &req.reply),
             _ => handle_inner(app, ctx, req, p).map(Some),
         }))
@@ -1261,6 +1267,50 @@ fn put_loading_item(app: &mut App, p: &Value) -> Result<Value, String> {
         "dirty": app.is_dirty(),
         "undo_len": app.undo_len(),
     }))
+}
+
+/// `model.import_offsets`: the table read and checked here, fitted by the window's import job off
+/// the window thread, installed by the frame that collects it, which then replies on `reply`; a
+/// fit overtaken by another model replaces nothing and says so.
+fn import_offsets(
+    app: &mut App,
+    p: &Value,
+    reply: &Sender<Value>,
+) -> Result<Option<Value>, String> {
+    let path = text(p, "path")?.filter(|s| !s.trim().is_empty());
+    let csv = match (text(p, "csv")?, path) {
+        (Some(csv), _) if !csv.trim().is_empty() => csv.to_string(),
+        (_, Some(path)) => {
+            let validated = app.check_control_read_path(std::path::Path::new(path.trim()))?;
+            std::fs::read_to_string(&validated)
+                .map_err(|e| format!("{}: {e}", validated.display()))?
+        }
+        _ => return Err("give `csv` (the table's text) or `path`".into()),
+    };
+    let table = seacraft_core::offsets_import::parse(&csv)?;
+    let mut opts = seacraft_core::offsets_fit::FitOptions::default();
+    if let Some(rows) = index_at(p, "rows", seacraft_core::offsets_fit::MAX_ROWS + 1)? {
+        opts.rows = rows;
+    }
+    opts.subdivision.level = level_arg(p)?.unwrap_or_else(|| app.subdivision_level());
+    opts.subdivision.mode = match text(p, "mode")? {
+        None => app.subdivision_mode(),
+        Some("loop") => SubdivisionMode::Loop,
+        Some("cc" | "catmull-clark") => SubdivisionMode::CatmullClark,
+        Some(other) => return Err(format!("`mode` must be \"loop\" or \"cc\", not `{other}`")),
+    };
+    let draft = number(p, "draft")?;
+    let (source, name) = match path {
+        Some(path) => (
+            path.trim().to_string(),
+            std::path::Path::new(path.trim())
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned()),
+        ),
+        None => ("model.import_offsets".to_string(), None),
+    };
+    app.start_import_job(table, opts, source, name, draft, Some(reply.clone()))?;
+    Ok(None)
 }
 
 /// `build.templates`: checked here, drawn and written by a worker ([`reply_later`]).
@@ -2017,34 +2067,6 @@ fn handle_inner(
                 spec.points_per_station = v;
             }
             reply(commands::generate(app, &spec)?)
-        }
-        "model.import_offsets" => {
-            let csv = match (text(p, "csv")?, text(p, "path")?) {
-                (Some(csv), _) if !csv.trim().is_empty() => csv.to_string(),
-                (_, Some(path)) if !path.trim().is_empty() => {
-                    let validated =
-                        app.check_control_read_path(std::path::Path::new(path.trim()))?;
-                    std::fs::read_to_string(&validated)
-                        .map_err(|e| format!("{}: {e}", validated.display()))?
-                }
-                _ => return Err("give `csv` (the table's text) or `path`".into()),
-            };
-            let table = seacraft_core::offsets_import::parse(&csv)?;
-            let mut opts = seacraft_core::offsets_fit::FitOptions::default();
-            if let Some(rows) = index_at(p, "rows", 201)? {
-                opts.rows = rows;
-            }
-            opts.subdivision.level = level_arg(p)?.unwrap_or_else(|| app.subdivision_level());
-            opts.subdivision.mode = match text(p, "mode")? {
-                None => app.subdivision_mode(),
-                Some("loop") => SubdivisionMode::Loop,
-                Some("cc" | "catmull-clark") => SubdivisionMode::CatmullClark,
-                Some(other) => {
-                    return Err(format!("`mode` must be \"loop\" or \"cc\", not `{other}`"))
-                }
-            };
-            let draft = number(p, "draft")?;
-            reply(commands::import_offsets(app, &table, &opts, draft)?)
         }
         "model.open" => {
             let path = text(p, "path")?
@@ -3708,29 +3730,80 @@ mod tests {
 2,0,1,0.5,0.4,0.48,0.5
 ";
 
-    /// `model.import_offsets` fits a hull to the table's text and installs it as the model.
+    /// Frames until `rx` has the reply a frame sends, or a time limit.
+    fn frames_until_reply(app: &mut App, ctx: &egui::Context, rx: &Receiver<Value>) -> Value {
+        for _ in 0..600 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
+            out.textures_delta.clear();
+            if let Ok(r) = rx.recv_timeout(Duration::from_millis(50)) {
+                return r;
+            }
+        }
+        panic!("no reply");
+    }
+
+    /// `model.import_offsets` fits a hull to the table's text off the window thread and installs
+    /// it as the model when a frame collects it; the draft given is converted to the net's keel.
     #[test]
     fn model_import_offsets_replaces_the_model() {
         let (mut app, ctx) = demo();
-        let r = call(
-            &mut app,
-            &ctx,
+        let (tx, rx) = mpsc::channel();
+        let req = ControlRequest::new(
             "model.import_offsets",
             json!({ "csv": BOX_TABLE, "rows": 8, "draft": 0.3 }),
+            tx,
         );
+        assert!(handle(&mut app, &ctx, &req).is_none(), "answered later");
+        let inspect = call(&mut app, &ctx, "ui.inspect", json!({}));
+        assert_eq!(
+            inspect["ok"], true,
+            "the window answers meanwhile: {inspect}"
+        );
+        let r = frames_until_reply(&mut app, &ctx, &rx);
         assert_eq!(r["ok"], true, "{r}");
         assert!(r["result"]["worst_m"].as_f64().is_some(), "{r}");
         assert_eq!(r["result"]["points"], json!(app.control_point_count()));
-        assert_eq!(app.surface().unwrap().settings.draft, 0.3);
+        let below = r["result"]["keel_below_table_m"]
+            .as_f64()
+            .expect("keel offset");
+        let draft = app.surface().unwrap().settings.draft;
+        assert!((draft - (0.3 + below)).abs() < 1e-12, "{draft} {below}");
         for bad in [
             json!({}),
-            json!({ "csv": "station_x,keel,sheer\n1,0,1\n" }),
+            json!({ "csv": "station_x,keel,sheer\n" }),
             json!({ "csv": BOX_TABLE, "rows": "8" }),
+            json!({ "csv": BOX_TABLE, "rows": 500 }),
             json!({ "path": 3 }),
         ] {
             let r = call(&mut app, &ctx, "model.import_offsets", bad.clone());
             assert_eq!(r["ok"], false, "{bad}: {r}");
         }
+        // What only the fit can refuse comes back in the later reply.
+        let (tx, rx) = mpsc::channel();
+        let one = json!({ "csv": "station_x,keel,sheer,sheer_hb,wl:0.5\n1,0,1,0.5,0.4\n" });
+        let req = ControlRequest::new("model.import_offsets", one, tx);
+        assert!(handle(&mut app, &ctx, &req).is_none());
+        let r = frames_until_reply(&mut app, &ctx, &rx);
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(
+            r["error"].as_str().unwrap_or("").contains("two stations"),
+            "{r}"
+        );
+    }
+
+    /// A fit overtaken by another model replaces nothing, and its reply says why.
+    #[test]
+    fn model_import_offsets_overtaken_replaces_nothing() {
+        let (mut app, ctx) = demo();
+        let (tx, rx) = mpsc::channel();
+        let req = ControlRequest::new("model.import_offsets", json!({ "csv": BOX_TABLE }), tx);
+        assert!(handle(&mut app, &ctx, &req).is_none());
+        app.load_demo();
+        let points = app.control_point_count();
+        let r = frames_until_reply(&mut app, &ctx, &rx);
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["error"].as_str().unwrap_or("").contains("changed"), "{r}");
+        assert_eq!(app.control_point_count(), points);
     }
 
     /// A builder request is answered by a worker: the window answers other requests

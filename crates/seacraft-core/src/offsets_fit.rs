@@ -174,6 +174,9 @@ impl FitReport {
     }
 }
 
+/// Most rows (control points per station, keel to sheer) a fit takes: more takes minutes and gains
+/// nothing a table's readings can show.
+pub const MAX_ROWS: usize = 64;
 /// A net keel further than this below the table's keel is reported.
 const KEEL_DATUM_NOTE_M: f64 = 1e-3;
 /// An end station narrower than this is put on the centreline; wider, it is a transom.
@@ -203,6 +206,11 @@ pub fn fit(table: &OffsetsTable, opts: &FitOptions) -> Result<(Surface, FitRepor
     }
     if opts.rows < 3 {
         return Err("the fit needs at least 3 rows".into());
+    }
+    if opts.rows > MAX_ROWS {
+        return Err(format!(
+            "the fit takes at most {MAX_ROWS} rows (control points per station)"
+        ));
     }
     let chines = table.stations[0].chines.len();
     if table.stations.iter().any(|s| s.chines.len() != chines) {
