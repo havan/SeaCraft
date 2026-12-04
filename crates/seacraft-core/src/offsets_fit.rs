@@ -16,6 +16,12 @@
 //! That is what [`FitReport`] says, and it is the only claim the fit makes: the hull is within
 //! that distance of the table, not of the boat the table was taken from.
 //!
+//! Hard chines split each section at its chine points into pieces (keel to chine 1, ..., the last
+//! chine to the sheer), each a curve of its own, so the section turns sharply there; a piece with
+//! only its two ends is straight, as a plywood panel's section is. Every station gives every
+//! chine, and each piece gets the same number of rows at every station (its mean share of the
+//! girth), so each chine runs along one row of the net, creased from end to end.
+//!
 //! Ends: a stem or stern profile that reaches beyond the end station adds a column on the
 //! centreline along it; otherwise an end station wider than 1 mm is closed by a flat transom
 //! (one polygon to an apex on the centreline at the sheer, creased, as `demo.rs`), and a narrower
@@ -25,7 +31,7 @@
 use serde::Serialize;
 
 use crate::curves::station_polygons;
-use crate::examples::{add_oriented, crease_loop};
+use crate::examples::{add_oriented, crease_loop, crease_path};
 use crate::hydro::Hull;
 use crate::math::Vec3;
 use crate::mesh::{Layer, Surface};
@@ -117,20 +123,45 @@ pub fn fit(table: &OffsetsTable, opts: &FitOptions) -> Result<(Surface, FitRepor
     if opts.rows < 3 {
         return Err("the fit needs at least 3 rows".into());
     }
-    if table.stations.iter().any(|s| !s.chines.is_empty()) {
-        return Err("chines are not supported yet".into());
+    let chines = table.stations[0].chines.len();
+    if table.stations.iter().any(|s| s.chines.len() != chines) {
+        return Err("every station must give the same chines".into());
     }
     let last = n - 1;
     let collapsed = |i: usize| (i == 0 || i == last) && widest(&table.stations[i]) <= END_WIDTH_M;
 
-    // Sections, keel to sheer, as `rows` points each.
+    // Sections, keel to sheer, split at the chines; each piece a curve of its own.
+    let pieces: Vec<Vec<Vec<Yz>>> = table
+        .stations
+        .iter()
+        .enumerate()
+        .map(|(i, st)| {
+            Ok(section_pieces(st, collapsed(i))?
+                .iter()
+                .map(|p| smooth(p))
+                .collect())
+        })
+        .collect::<Result<_, String>>()?;
+    let faces = allocate_faces(&pieces, opts.rows - 1, &collapsed)?;
+    // The row each chine lies on, the same at every station.
+    let chine_rows: Vec<usize> = faces
+        .iter()
+        .scan(0, |row, f| {
+            *row += f;
+            Some(*row)
+        })
+        .take(chines)
+        .collect();
     let mut columns: Vec<Vec<Vec3>> = Vec::with_capacity(n + 2);
-    for (i, st) in table.stations.iter().enumerate() {
-        let pts = section_points(st, collapsed(i))?;
-        let curve = smooth(&pts);
-        let rows = resample(&curve, opts.rows);
+    for (st, pc) in table.stations.iter().zip(&pieces) {
+        let mut column = Vec::with_capacity(opts.rows);
+        for (k, piece) in pc.iter().enumerate() {
+            let points = resample(piece, faces[k] + 1);
+            column.extend(points.into_iter().skip(usize::from(k > 0)));
+        }
         columns.push(
-            rows.into_iter()
+            column
+                .into_iter()
                 .map(|(y, z)| Vec3::new(st.x, y, z))
                 .collect(),
         );
@@ -190,6 +221,10 @@ pub fn fit(table: &OffsetsTable, opts: &FitOptions) -> Result<(Surface, FitRepor
     for ring in &rings {
         crease_loop(&mut s, ring);
     }
+    for &row in &chine_rows {
+        let path: Vec<usize> = idx.iter().map(|c| c[row]).collect();
+        crease_path(&mut s, &path);
+    }
 
     let (passes, vertex_gap_m) = correct(&mut s, &targets, opts);
     let x0 = columns.first().map_or(0.0, |c| min_x(c));
@@ -218,6 +253,7 @@ fn widest(st: &StationOffsets) -> f64 {
         .iter()
         .map(|p| p.1)
         .chain(st.buttocks.iter().map(|p| p.0))
+        .chain(st.chines.iter().map(|p| p.0))
         .chain(st.sheer_half_breadth)
         .fold(0.0, f64::max)
 }
@@ -232,42 +268,140 @@ fn readings(st: &StationOffsets) -> Vec<Yz> {
         .collect()
 }
 
-/// A station's points in order around the section, keel first, checked for agreement.
-fn section_points(st: &StationOffsets, on_centreline: bool) -> Result<Vec<Yz>, String> {
+/// A station's readings in order around the section, keel first, checked for agreement, and
+/// split at its chines into pieces: keel to chine 1, ..., the last chine to the top. Neighbouring
+/// pieces share their chine point.
+fn section_pieces(st: &StationOffsets, on_centreline: bool) -> Result<Vec<Vec<Yz>>, String> {
     let at = format!("station x = {:.3}", st.x);
     if st.sheer_z <= st.keel_z {
         return Err(format!("{at}: the sheer is not above the keel"));
     }
-    let mut pts: Vec<Yz> = vec![(0.0, st.keel_z)];
-    pts.extend(readings(st));
+    // Each point with its chine number, if it is a chine.
+    let mut pts: Vec<(Yz, Option<usize>)> = vec![((0.0, st.keel_z), None)];
+    pts.extend(st.half_breadths.iter().map(|&(z, y)| ((y, z), None)));
+    pts.extend(st.buttocks.iter().map(|&p| (p, None)));
+    pts.extend(st.chines.iter().enumerate().map(|(k, &p)| (p, Some(k))));
     if let Some(y) = st.sheer_half_breadth {
-        pts.push((y, st.sheer_z));
+        pts.push(((y, st.sheer_z), None));
     }
     if pts
         .iter()
-        .any(|&(y, z)| y < 0.0 || !y.is_finite() || !z.is_finite())
+        .any(|&((y, z), _)| y < 0.0 || !y.is_finite() || !z.is_finite())
     {
         return Err(format!("{at}: a half-breadth is negative"));
     }
     if on_centreline {
         for p in &mut pts {
-            p.0 = 0.0;
+            p.0 .0 = 0.0;
         }
     }
     // Seen from a point on the centreline above the section, the readings go round in order.
     let top = st.sheer_z + (st.sheer_z - st.keel_z);
     let angle = |p: &Yz| p.0.atan2(top - p.1);
-    pts.sort_by(|a, b| angle(a).total_cmp(&angle(b)).then(a.1.total_cmp(&b.1)));
-    pts.dedup_by(|a, b| (a.0 - b.0).hypot(a.1 - b.1) < SAME_POINT_M);
+    pts.sort_by(|a, b| {
+        angle(&a.0)
+            .total_cmp(&angle(&b.0))
+            .then(a.0 .1.total_cmp(&b.0 .1))
+    });
+    // One point where readings meet; a chine keeps its name.
+    let mut merged: Vec<(Yz, Option<usize>)> = Vec::with_capacity(pts.len());
+    for (p, tag) in pts {
+        match merged.last_mut() {
+            Some((q, qtag)) if (p.0 - q.0).hypot(p.1 - q.1) < SAME_POINT_M => {
+                *qtag = qtag.or(tag);
+            }
+            _ => merged.push((p, tag)),
+        }
+    }
     // Keep the keel first even when a reading sits on the centreline below it.
-    if let Some(k) = pts.iter().position(|p| p.0 == 0.0 && p.1 == st.keel_z) {
-        let keel = pts.remove(k);
-        pts.insert(0, keel);
+    if let Some(k) = merged
+        .iter()
+        .position(|(p, _)| p.0 == 0.0 && p.1 == st.keel_z)
+    {
+        let keel = merged.remove(k);
+        merged.insert(0, keel);
     }
+    let plain: Vec<Yz> = merged.iter().map(|(p, _)| *p).collect();
     if !on_centreline {
-        check_agreement(st, &pts, &at)?;
+        check_agreement(st, &plain, &at)?;
     }
-    Ok(pts)
+    let mut pieces = vec![Vec::new()];
+    let mut next = 0;
+    for (i, (p, tag)) in merged.iter().enumerate() {
+        pieces.last_mut().expect("a piece").push(*p);
+        if let Some(k) = *tag {
+            if k != next {
+                return Err(format!(
+                    "{at}: chine {} lies below chine {}; chines are numbered from the lowest",
+                    next + 1,
+                    k + 1
+                ));
+            }
+            let at_an_end = i == 0 || i == merged.len() - 1;
+            if at_an_end && !on_centreline {
+                return Err(format!(
+                    "{at}: chine {} lies on the keel or the sheer",
+                    k + 1
+                ));
+            }
+            next += 1;
+            pieces.push(vec![*p]);
+        }
+    }
+    Ok(pieces)
+}
+
+/// Faces per piece, the same at every station, summing to `total`: each piece's mean share of
+/// the girth over the stations that are not on the centreline, at least one face each.
+fn allocate_faces(
+    pieces: &[Vec<Vec<Yz>>],
+    total: usize,
+    collapsed: &dyn Fn(usize) -> bool,
+) -> Result<Vec<usize>, String> {
+    let m = pieces[0].len();
+    if total < m {
+        return Err(format!("{} chines need at least {} rows", m - 1, m + 1));
+    }
+    let mut share = vec![0.0; m];
+    for (i, pc) in pieces.iter().enumerate() {
+        let girth: Vec<f64> = pc.iter().map(|p| arc_length(p)).collect();
+        let sum: f64 = girth.iter().sum();
+        if collapsed(i) || sum <= 0.0 {
+            continue;
+        }
+        for (s, g) in share.iter_mut().zip(&girth) {
+            *s += g / sum;
+        }
+    }
+    let sum: f64 = share.iter().sum();
+    if sum <= 0.0 {
+        share = vec![1.0; m];
+    }
+    let sum: f64 = share.iter().sum();
+    let mut faces: Vec<usize> = share
+        .iter()
+        .map(|s| ((total as f64 * s / sum).round() as usize).max(1))
+        .collect();
+    while faces.iter().sum::<usize>() > total {
+        let k = (0..m)
+            .filter(|&k| faces[k] > 1)
+            .max_by_key(|&k| faces[k])
+            .expect("a piece with more than one face");
+        faces[k] -= 1;
+    }
+    while faces.iter().sum::<usize>() < total {
+        let k = (0..m)
+            .max_by(|&a, &b| (share[a] / faces[a] as f64).total_cmp(&(share[b] / faces[b] as f64)))
+            .expect("a piece");
+        faces[k] += 1;
+    }
+    Ok(faces)
+}
+
+fn arc_length(poly: &[Yz]) -> f64 {
+    poly.windows(2)
+        .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+        .sum()
 }
 
 /// Each waterline reading must be the outermost crossing at its height, and each buttock reading

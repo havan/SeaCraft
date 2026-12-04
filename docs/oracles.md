@@ -2252,6 +2252,15 @@ $BWL = B$, $LWL = L$. The table is written by the test from the equation, never 
   the fitted section 0.35 mm (asserted below 1 mm), mean 0.05 mm, 4 correction passes, last vertex gap
   $5.9 \times 10^{-5}$ m (asserted below $10^{-4}$).
 
+- `v_bottom_prism_with_transoms`: a 4 m prism, keel $(0, 0)$, chine $(0.5, 0.2)$, sheer $(0.6, 0.6)$, closed by
+  transoms. Volume to $T = 0.4$ by hand: $2 \cdot 4 \cdot (\int_0^{0.2} 2.5z\,dz + \int_{0.2}^{0.4} (0.5 +
+  0.25(z - 0.2))\,dz) = 2 \cdot 4 \cdot 0.155 = 1.24$ m³. Measured 1.24000 m³, worst reading 0.00 mm; asserted
+  within 0.1 % and 0.1 mm, every chine edge creased. Without the chine crease the volume is 1.24212 m³ and the test
+  fails.
+- `flat_bottom_skiff_with_a_stem_profile`: a flat bottom with rocker, the chine at the bottom's height, straight
+  flared sides and a raked stem profile. Measured worst reading 0.32 mm (asserted below 1 mm); the chine's 8 edges
+  and the transom's 15 are the only creases between faces.
+
 With the correction passes turned off (`max_passes = 0`) the volume is 1.09 % low and the first three tests fail;
 §44's example records the same inward pull (1.2 % low without its row scales).
 

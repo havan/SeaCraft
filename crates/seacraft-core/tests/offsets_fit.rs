@@ -3,6 +3,7 @@
 //! Oracles: `docs/oracles.md` §56 (the Wigley closed forms of §44, reached through a table).
 
 use seacraft_core::hydro::{Hull, HydroOptions, Hydrostatics};
+use seacraft_core::math::Vec3;
 use seacraft_core::offsets_fit::{fit, FitOptions, FitWarning};
 use seacraft_core::offsets_import::{OffsetsTable, StationOffsets};
 use seacraft_core::Surface;
@@ -195,4 +196,98 @@ fn transom_end_is_closed_and_creased() {
     let h = measure(&s, 0.5);
     println!("box: V {:.5}", h.volume_m3);
     assert!(rel(h.volume_m3, 2.0) < 0.03, "box volume {}", h.volume_m3);
+}
+
+// ---- Hard chines (Task 2b) ----
+
+/// Edges of the net whose both ends lie within 1 mm of `(y, z)` as a function of `x`.
+fn edges_along(s: &Surface, on: impl Fn(Vec3) -> bool) -> Vec<bool> {
+    s.edges
+        .iter()
+        .filter(|e| on(s.points[e.a].p) && on(s.points[e.b].p) && e.a != e.b)
+        .map(|e| e.crease)
+        .collect()
+}
+
+/// A V-bottom prism with transoms: keel (0, 0), chine (0.5, 0.2), sheer (0.6, 0.6), 4 m long.
+/// Volume to T = 0.4 by hand: below the chine `∫₀^0.2 2.5 z dz = 0.05`, above it
+/// `∫_0.2^0.4 (0.5 + 0.25 (z − 0.2)) dz = 0.105`, so `2 × 4 × 0.155 = 1.24 m³`.
+#[test]
+fn v_bottom_prism_with_transoms() {
+    let stations = steps(0.0, 4.0, 0.5)
+        .into_iter()
+        .map(|x| StationOffsets {
+            x,
+            keel_z: 0.0,
+            sheer_z: 0.6,
+            sheer_half_breadth: Some(0.6),
+            half_breadths: vec![(0.1, 0.25), (0.3, 0.525), (0.5, 0.575)],
+            buttocks: vec![],
+            chines: vec![(0.5, 0.2)],
+        })
+        .collect();
+    let table = OffsetsTable {
+        stations,
+        stem: vec![],
+        stern: vec![],
+    };
+    let (s, r) = fit(&table, &FitOptions::default()).unwrap();
+    let h = measure(&s, 0.4);
+    println!("v-bottom: V {:.5} worst {:.5}", h.volume_m3, r.worst_m);
+    assert!(rel(h.volume_m3, 1.24) < 1e-3, "volume {}", h.volume_m3);
+    assert!(r.worst_m < 1e-4, "worst {}", r.worst_m);
+    let chine = edges_along(&s, |p| (p.y - 0.5).abs() < 1e-3 && (p.z - 0.2).abs() < 1e-3);
+    assert_eq!(chine.len(), 8, "chine edges");
+    assert!(chine.iter().all(|&c| c), "every chine edge creased");
+}
+
+/// A flat-bottom skiff: rocker `z = 0.05 ((x − 2)/2)²`, chine at the bottom's height with
+/// half-breadth `0.5 (1 − (x/4)²)`, straight flared sides, a raked stem at `x` 4 to 4.2.
+#[test]
+fn flat_bottom_skiff_with_a_stem_profile() {
+    let rocker = |x: f64| 0.05 * ((x - 2.0) / 2.0).powi(2);
+    let sheer = |x: f64| 0.5 + 0.05 * x;
+    let chine = |x: f64| 0.5 * (1.0 - (x / 4.0).powi(2));
+    let side = |x: f64, z: f64| chine(x) + 0.15 * (z - rocker(x)) / (sheer(x) - rocker(x));
+    let stations: Vec<StationOffsets> = steps(0.0, 3.5, 0.5)
+        .into_iter()
+        .map(|x| StationOffsets {
+            x,
+            keel_z: rocker(x),
+            sheer_z: sheer(x),
+            sheer_half_breadth: Some(chine(x) + 0.15),
+            half_breadths: [0.15, 0.3, 0.45]
+                .iter()
+                .filter(|&&z| z > rocker(x) + 1e-3)
+                .map(|&z| (z, side(x, z)))
+                .collect(),
+            buttocks: vec![(0.5 * chine(x), rocker(x))],
+            chines: vec![(chine(x), rocker(x))],
+        })
+        .collect();
+    let table = OffsetsTable {
+        stations,
+        stem: vec![(rocker(4.0), 4.0), (sheer(4.0), 4.2)],
+        stern: vec![],
+    };
+    let (s, r) = fit(&table, &FitOptions::default()).unwrap();
+    println!("skiff: worst {:.5} mean {:.5}", r.worst_m, r.mean_m);
+    assert!(r.worst_m < 1e-3, "worst {}", r.worst_m);
+    // Creases between two faces (boundaries are creased by the kernel anyway): the transom's
+    // 15 edges between its rows, and the chine's 7 station gaps and one into the stem column.
+    let faces = s.edge_face_counts();
+    let creased = s
+        .edges
+        .iter()
+        .zip(&faces)
+        .filter(|(e, &f)| e.crease && f == 2)
+        .count();
+    assert_eq!(creased, 15 + 8, "interior creased edges");
+    let h = measure(&s, 0.1);
+    assert!(
+        !h.warnings
+            .iter()
+            .any(|w| w.code == "open_hull_lid_submerged"),
+        "closed below the waterline"
+    );
 }
