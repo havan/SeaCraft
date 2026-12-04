@@ -7421,16 +7421,7 @@ impl App {
                 }
                 let result = crate::commands::install_imported(self, surface, report);
                 for w in &result.report.warnings {
-                    match w {
-                        seacraft_core::offsets_fit::FitWarning::SparseStation { x, points } => self
-                            .log(
-                                Level::Warning,
-                                tr.fmt(
-                                    Key::LogImportOffsetsSparse,
-                                    &[("x", &format!("{x:.3}")), ("points", &points.to_string())],
-                                ),
-                            ),
-                    }
+                    self.log(Level::Warning, w.message(tr));
                 }
                 self.log(
                     Level::Info,

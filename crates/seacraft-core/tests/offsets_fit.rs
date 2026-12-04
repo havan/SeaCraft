@@ -152,6 +152,47 @@ fn fit_refuses_offsets_that_disagree() {
     assert!(e.contains("2.000") && e.contains("0.500"), "{e}");
 }
 
+/// A printed table read off a drawing to the nearest eighth of an inch: the demo's offsets rounded
+/// to 3.175 mm. Its waterlines and buttocks then disagree by a few millimetres at the bilge (5.5 mm
+/// at x = 6.3, measured), which is drawing precision, not a slip: the table is fitted, and the
+/// report names the disagreement.
+#[test]
+fn a_table_rounded_to_an_eighth_of_an_inch_is_fitted_with_a_warning() {
+    use seacraft_core::offsets;
+    let src = seacraft_core::demo::demo_hull(true);
+    let hull = Hull::new(&src, FitOptions::default().subdivision);
+    let wls = offsets::default_waterlines(&hull, 10);
+    let bts = offsets::default_buttocks(&hull, 5);
+    let table = offsets::table_of_offsets(&hull, 20, &wls, &bts);
+    let ends = offsets::end_stations(&hull, &wls, &bts);
+    let mut parsed =
+        seacraft_core::offsets_import::parse(&offsets::csv_long(&table, &ends)).unwrap();
+    let eighth = |v: f64| (v / 0.003175).round() * 0.003175;
+    for st in &mut parsed.stations {
+        st.keel_z = eighth(st.keel_z);
+        st.sheer_z = eighth(st.sheer_z);
+        st.sheer_half_breadth = st.sheer_half_breadth.map(eighth);
+        st.half_breadths.iter_mut().for_each(|r| r.1 = eighth(r.1));
+        st.buttocks.iter_mut().for_each(|r| r.1 = eighth(r.1));
+    }
+    let (_, r) = fit(&parsed, &FitOptions::default()).expect("drawing precision is not refused");
+    let by: Vec<f64> = r
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            FitWarning::Disagreement { by_m, .. } => Some(*by_m),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !by.is_empty(),
+        "the disagreement is reported: {:?}",
+        r.warnings
+    );
+    assert!(by.iter().all(|&d| d > 0.001 && d < 0.01), "{by:?}");
+    assert!(r.worst_m < 0.007, "worst {}", r.worst_m);
+}
+
 /// A box-like table: both ends are transoms, closed by a creased face.
 #[test]
 fn transom_end_is_closed_and_creased() {

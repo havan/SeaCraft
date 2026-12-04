@@ -83,6 +83,59 @@ pub enum FitWarning {
     /// A station with fewer than three readings besides its keel and sheer: the net between them
     /// is a guess.
     SparseStation { x: f64, points: usize },
+    /// A reading the station's other readings disagree with by more than 1 mm, but by less than
+    /// the slip the fit refuses (2 % of the beam, at least 10 mm): drawing precision, most likely
+    /// near a flat part of the section. The hull passes through every reading.
+    Disagreement {
+        x: f64,
+        /// The waterline or buttock the reading lies on.
+        line: Line,
+        /// The waterline's height or the buttock's offset, metres.
+        at_m: f64,
+        /// The reading: a half-breadth on a waterline, a height on a buttock, metres.
+        reading_m: f64,
+        /// How far the other readings put the hull beyond it, metres.
+        by_m: f64,
+    },
+}
+
+impl FitWarning {
+    /// The warning in the user's language, as one line the CLI and the window both print.
+    pub fn message(&self, tr: crate::i18n::Tr) -> String {
+        use crate::i18n::Key;
+        match self {
+            FitWarning::SparseStation { x, points } => tr.fmt(
+                Key::FitWarningSparse,
+                &[("x", &format!("{x:.3}")), ("points", &points.to_string())],
+            ),
+            FitWarning::Disagreement {
+                x,
+                line,
+                at_m,
+                reading_m,
+                by_m,
+            } => tr.fmt(
+                match line {
+                    Line::Waterline => Key::FitWarningDisagreeWaterline,
+                    Line::Buttock => Key::FitWarningDisagreeButtock,
+                },
+                &[
+                    ("x", &format!("{x:.3}")),
+                    ("at", &format!("{at_m:.3}")),
+                    ("reading", &format!("{reading_m:.3}")),
+                    ("by", &format!("{:.1}", by_m * 1000.0)),
+                ],
+            ),
+        }
+    }
+}
+
+/// Which kind of line a reading lies on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Line {
+    Waterline,
+    Buttock,
 }
 
 /// What the fit reached.
@@ -104,8 +157,13 @@ pub struct FitReport {
 const END_WIDTH_M: f64 = 1e-3;
 /// A profile must reach this far beyond the end station to add a column.
 const PROFILE_REACH_M: f64 = 1e-3;
-/// Readings that disagree by more than this are refused.
+/// Readings that disagree by more than this are reported.
 const DISAGREE_M: f64 = 1e-3;
+/// Readings that disagree by more than this share of the beam (or [`SLIP_MIN_M`]) are a slip, and
+/// refused. Drawing precision (an eighth of an inch is 3.2 mm) stays well below it: rounded to
+/// that, the demo's table disagrees by 5.5 mm at most, where its bilge is nearly flat.
+const SLIP_SHARE_OF_BEAM: f64 = 0.02;
+const SLIP_MIN_M: f64 = 1e-2;
 /// Readings closer than this are one point.
 const SAME_POINT_M: f64 = 1e-6;
 /// Curve samples per span between readings.
@@ -131,17 +189,14 @@ pub fn fit(table: &OffsetsTable, opts: &FitOptions) -> Result<(Surface, FitRepor
     let collapsed = |i: usize| (i == 0 || i == last) && widest(&table.stations[i]) <= END_WIDTH_M;
 
     // Sections, keel to sheer, split at the chines; each piece a curve of its own.
-    let pieces: Vec<Vec<Vec<Yz>>> = table
-        .stations
-        .iter()
-        .enumerate()
-        .map(|(i, st)| {
-            Ok(section_pieces(st, collapsed(i))?
-                .iter()
-                .map(|p| smooth(p))
-                .collect())
-        })
-        .collect::<Result<_, String>>()?;
+    let beam = 2.0 * table.stations.iter().map(widest).fold(0.0, f64::max);
+    let slip_m = (SLIP_SHARE_OF_BEAM * beam).max(SLIP_MIN_M);
+    let mut disagreements = Vec::new();
+    let mut pieces: Vec<Vec<Vec<Yz>>> = Vec::with_capacity(n);
+    for (i, st) in table.stations.iter().enumerate() {
+        let section = section_pieces(st, collapsed(i), slip_m, &mut disagreements)?;
+        pieces.push(section.iter().map(|p| smooth(p)).collect());
+    }
     let faces = allocate_faces(&pieces, opts.rows - 1, &collapsed)?;
     // The row each chine lies on, the same at every station.
     let chine_rows: Vec<usize> = faces
@@ -235,7 +290,8 @@ pub fn fit(table: &OffsetsTable, opts: &FitOptions) -> Result<(Surface, FitRepor
     s.settings.beam = 2.0 * beam;
     s.settings.draft = 0.0;
 
-    let report = measure(&s, table, opts, passes, vertex_gap_m, &|i| collapsed(i));
+    let mut report = measure(&s, table, opts, passes, vertex_gap_m, &|i| collapsed(i));
+    report.warnings.extend(disagreements);
     Ok((s, report))
 }
 
@@ -271,7 +327,12 @@ fn readings(st: &StationOffsets) -> Vec<Yz> {
 /// A station's readings in order around the section, keel first, checked for agreement, and
 /// split at its chines into pieces: keel to chine 1, ..., the last chine to the top. Neighbouring
 /// pieces share their chine point.
-fn section_pieces(st: &StationOffsets, on_centreline: bool) -> Result<Vec<Vec<Yz>>, String> {
+fn section_pieces(
+    st: &StationOffsets,
+    on_centreline: bool,
+    slip_m: f64,
+    warnings: &mut Vec<FitWarning>,
+) -> Result<Vec<Vec<Yz>>, String> {
     let at = format!("station x = {:.3}", st.x);
     if st.sheer_z <= st.keel_z {
         return Err(format!("{at}: the sheer is not above the keel"));
@@ -323,7 +384,7 @@ fn section_pieces(st: &StationOffsets, on_centreline: bool) -> Result<Vec<Vec<Yz
     }
     let plain: Vec<Yz> = merged.iter().map(|(p, _)| *p).collect();
     if !on_centreline {
-        check_agreement(st, &plain, &at)?;
+        warnings.extend(check_agreement(st, &plain, &at, slip_m)?);
     }
     let mut pieces = vec![Vec::new()];
     let mut next = 0;
@@ -408,11 +469,30 @@ fn arc_length(poly: &[Yz]) -> f64 {
 /// the lowest at its offset, of the polyline through all the readings. A reading that is not is a
 /// slip in the table (or a table this fit cannot read), and fitting it would bury the slip in a
 /// fair-looking hull.
-fn check_agreement(st: &StationOffsets, pts: &[Yz], at: &str) -> Result<(), String> {
+fn check_agreement(
+    st: &StationOffsets,
+    pts: &[Yz],
+    at: &str,
+    slip_m: f64,
+) -> Result<Vec<FitWarning>, String> {
+    let mut found = Vec::new();
+    let mut note = |line, at_m, reading_m, by_m| {
+        found.push(FitWarning::Disagreement {
+            x: st.x,
+            line,
+            at_m,
+            reading_m,
+            by_m,
+        })
+    };
     for &(z, y) in &st.half_breadths {
         let out = crossings(pts, |p| p.1 - z, |a, b, t| a.0 + (b.0 - a.0) * t)
             .fold(f64::NEG_INFINITY, f64::max);
         if out > y + DISAGREE_M {
+            if out - y <= slip_m {
+                note(Line::Waterline, z, y, out - y);
+                continue;
+            }
             return Err(format!(
                 "{at}: the waterline at {z:.3} m gives half-breadth {y:.3} m, but the other offsets put the hull out to {out:.3} m there; check the table"
             ));
@@ -422,12 +502,16 @@ fn check_agreement(st: &StationOffsets, pts: &[Yz], at: &str) -> Result<(), Stri
         let low = crossings(pts, |p| p.0 - y, |a, b, t| a.1 + (b.1 - a.1) * t)
             .fold(f64::INFINITY, f64::min);
         if low < z - DISAGREE_M {
+            if z - low <= slip_m {
+                note(Line::Buttock, y, z, z - low);
+                continue;
+            }
             return Err(format!(
                 "{at}: the buttock at {y:.3} m gives height {z:.3} m, but the other offsets put the hull down to {low:.3} m there; check the table"
             ));
         }
     }
-    Ok(())
+    Ok(found)
 }
 
 /// Where the polyline `pts` crosses the level `f = 0`, as `value(a, b, t)`.

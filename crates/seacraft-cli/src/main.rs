@@ -2038,15 +2038,10 @@ fn cmd_import_offsets(a: ImportOffsetsArgs, tr: Tr) -> Result<()> {
         )
     );
     for w in &report.warnings {
-        match w {
-            offsets_fit::FitWarning::SparseStation { x, points } => eprintln!(
-                "{}",
-                tr.fmt(
-                    Key::CliImportOffsetsSparse,
-                    &[("x", &format!("{x:.3}")), ("points", &points.to_string())]
-                )
-            ),
-        }
+        eprintln!(
+            "{}",
+            tr.fmt(Key::CliCommonWarning, &[("message", &w.message(tr))])
+        );
     }
     if a.draft.is_none() {
         eprintln!("{}", tr.s(Key::CliImportOffsetsNoDraft));

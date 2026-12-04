@@ -2266,6 +2266,13 @@ $BWL = B$, $LWL = L$. The table is written by the test from the equation, never 
   3.15 mm from the fitted section (asserted below 6 mm), mean 0.41 mm, volume at the design draft 0.62 m
   0.155 % below the demo's (asserted within 0.3 %). Frozen SeaCraft output: it catches a change in the export,
   the reader or the fit, and proves nothing about either hull against a drawing.
+- `a_table_rounded_to_an_eighth_of_an_inch_is_fitted_with_a_warning`: the demo's table (20 stations, 10
+  waterlines, 5 buttocks) with every reading rounded to 3.175 mm, as a printed table read off a drawing is. Its
+  waterline at 0.166 m at $x = 6.3$ then reads 5.5 mm inside where the buttocks put the bilge (2.0 mm when rounded to
+  1 mm instead): drawing precision, not a slip, so the fit goes ahead and reports it. Measured: one disagreement
+  warning, worst reading 6.51 mm (asserted: every disagreement between 1 and 10 mm, worst below 7 mm). A limit of
+  1 mm, as first written, refuses this table; the limit is now 2 % of the beam with a 10 mm floor, and
+  `fit_refuses_offsets_that_disagree` (0.1 m typed for about 0.3 m) is still refused.
 
 With the correction passes turned off (`max_passes = 0`) the volume is 1.09 % low and the first three tests fail;
 §44's example records the same inward pull (1.2 % low without its row scales).
