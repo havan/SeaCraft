@@ -97,9 +97,9 @@ pub enum Layout {
 pub fn parse(text: &str) -> Result<OffsetsTable, String> {
     let first = content_lines(text)
         .next()
-        .map(|(_, l)| l.to_ascii_lowercase());
-    let layout = match first {
-        Some(l) if l.starts_with("kind") => Layout::Long,
+        .map(|(_, l)| cells(l)[0].to_ascii_lowercase());
+    let layout = match first.as_deref() {
+        Some("kind") => Layout::Long,
         _ => Layout::Wide,
     };
     parse_layout(text, layout)
@@ -124,9 +124,17 @@ fn content_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-/// The cells of a line, without the empty cells a spreadsheet pads short rows with.
+/// The cells of a line, without the empty cells a spreadsheet pads short rows with, nor the
+/// quotes a spreadsheet may put round every cell.
 fn cells(line: &str) -> Vec<&str> {
-    let mut c: Vec<&str> = line.split(',').map(str::trim).collect();
+    fn unquote(c: &str) -> &str {
+        let c = c.trim();
+        match c.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
+            Some(inner) => inner.trim(),
+            None => c,
+        }
+    }
+    let mut c: Vec<&str> = line.split(',').map(unquote).collect();
     while c.len() > 1 && c.last().is_some_and(|l| l.is_empty()) {
         c.pop();
     }
@@ -228,6 +236,27 @@ fn finish(
         });
     }
     stations.sort_by(|a, b| a.x.total_cmp(&b.x));
+    // Each cell is a finite number; one added to the baseline may not be.
+    for st in &stations {
+        let lengths = [st.keel_z, st.sheer_z]
+            .into_iter()
+            .chain(st.half_breadths.iter().flat_map(|&(a, b)| [a, b]))
+            .chain(st.buttocks.iter().flat_map(|&(a, b)| [a, b]))
+            .chain(st.chines.iter().flat_map(|&(a, b)| [a, b]));
+        if lengths.into_iter().any(|v| !v.is_finite()) {
+            return Err(format!(
+                "station x = {:.3}: a length is too large once the baseline is added",
+                st.x
+            ));
+        }
+    }
+    if stem
+        .iter()
+        .chain(&stern)
+        .any(|&(z, x)| !z.is_finite() || !x.is_finite())
+    {
+        return Err("a stem or stern height is too large once the baseline is added".into());
+    }
     let by_z = |mut v: Vec<(f64, f64)>| {
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         v
@@ -354,6 +383,10 @@ impl Unit {
             Unit::Metre => number(cell, line, "length"),
             Unit::Millimetre => Ok(number(cell, line, "length")? * 0.001),
             Unit::Foot => Ok(number(cell, line, "length")? * 0.3048),
+            // A plain number is feet (`1e-3` too), before it is split at `-`.
+            Unit::FtIn8 if number(cell, line, "length").is_ok() => {
+                Ok(number(cell, line, "length")? * 0.3048)
+            }
             Unit::FtIn8 => {
                 let (sign, body) = match cell.strip_prefix('-') {
                     Some(rest) => (-1.0, rest),
@@ -382,7 +415,7 @@ impl Unit {
 }
 
 /// A wide-layout column.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Column {
     Keel,
     Sheer,
@@ -466,6 +499,17 @@ fn parse_wide(text: &str) -> Result<OffsetsTable, String> {
         .skip(1)
         .map(|c| column(c, unit, header.0))
         .collect::<Result<_, _>>()?;
+    // One column a measurement: two would leave the reading to their order.
+    for (i, a) in columns.iter().enumerate() {
+        if let Some(j) = columns[..i].iter().position(|b| b == a) {
+            return Err(format!(
+                "line {}: `{}` and `{}` give the same measurement twice",
+                header.0,
+                header.1[j + 1],
+                header.1[i + 1]
+            ));
+        }
+    }
 
     let mut partials: Vec<(f64, Partial)> = Vec::new();
     let mut profile_rows: Vec<(bool, usize, Vec<String>)> = Vec::new();
@@ -753,5 +797,51 @@ chine_height,1.0,1,0.12
     #[test]
     fn an_empty_file_has_no_stations() {
         assert!(parse("# nothing\n\n").unwrap_err().contains("no stations"));
+    }
+
+    /// A spreadsheet may quote every cell; the quotes are not part of the value.
+    #[test]
+    fn quoted_cells_are_read() {
+        let plain = parse("station_x,keel,sheer,wl:0.5\n1,0,1,0.4\n2,0,1,0.3\n").unwrap();
+        let quoted = parse(
+            "\"station_x\",\"keel\",\"sheer\",\"wl:0.5\"\n\"1\",\"0\",\"1\",\"0.4\"\n2,0,1,0.3\n",
+        )
+        .unwrap();
+        assert_eq!(plain, quoted);
+        let long = parse("\"kind\",\"station_x\",\"ordinate\",\"value\"\nkeel_height,1,,0\n");
+        assert!(
+            !long.as_ref().is_err_and(|e| e.contains("header")),
+            "{long:?}"
+        );
+    }
+
+    /// In feet-inches-eighths, a plain number of feet is read whole before it is split at `-`.
+    #[test]
+    fn ft_in_8_reads_a_plain_number_of_feet() {
+        let t = parse("units,ft-in-8\nstation_x,keel,sheer,wl:1e-3\n1,0,1,0-6-0\n2,0,1,0-6-0\n")
+            .unwrap();
+        assert!((t.stations[0].half_breadths[0].0 - 1e-3 * 0.3048).abs() < 1e-12);
+    }
+
+    /// Two columns for one measurement are refused, not settled by their order.
+    #[test]
+    fn a_repeated_column_is_refused() {
+        for header in [
+            "station_x,keel,sheer,keel,wl:0.5",
+            "station_x,keel,sheer,wl:0.5,wl:0.50",
+            "station_x,keel,sheer,ch1:y,ch1:z,CH1:Y",
+        ] {
+            let row = vec!["0.3"; header.split(',').count()].join(",");
+            let e = parse(&format!("{header}\n{row}\n")).unwrap_err();
+            assert!(e.contains("twice"), "{header}: {e}");
+        }
+    }
+
+    /// A length too large to hold once the baseline is added is refused as such.
+    #[test]
+    fn a_length_past_the_largest_number_is_refused() {
+        let e = parse("baseline,1e308\nstation_x,keel,sheer,wl:0.5\n1,0,1e308,0.4\n2,0,1,0.3\n")
+            .unwrap_err();
+        assert!(e.contains("too large"), "{e}");
     }
 }

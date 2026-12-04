@@ -534,12 +534,12 @@ pub fn copy_csv(result: &ViewResult, tr: Tr) -> String {
     }
 }
 
-/// Rows of data in a [`copy_csv`] text: its lines but the header (and the offsets' baseline row).
+/// Rows of data in a [`copy_csv`] text: its lines but the header (and the offsets' baseline row,
+/// which comes first).
 pub fn copied_rows(csv: &str) -> usize {
-    csv.lines()
-        .filter(|l| !l.starts_with("baseline,"))
-        .count()
-        .saturating_sub(1)
+    let lines = csv.lines().count();
+    let baseline = csv.starts_with("baseline,");
+    lines.saturating_sub(1 + usize::from(baseline))
 }
 
 fn trim_table(s: &TrimScanResult, tr: Tr) -> ViewTable {
@@ -1187,6 +1187,14 @@ fn flat_pattern(ui: &mut egui::Ui, name: &str, plate: &Unfolded, tr: Tr) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the offsets' leading baseline row is not data: a plate named `baseline` is a row.
+    #[test]
+    fn copied_rows_counts_a_row_named_baseline() {
+        assert_eq!(copied_rows("baseline,0\nstation_x,keel\n1,0\n2,0\n"), 2);
+        assert_eq!(copied_rows("layer,area\nbaseline,2\nhull,3\n"), 2);
+    }
+
 
     fn sample() -> ViewTable {
         ViewTable {

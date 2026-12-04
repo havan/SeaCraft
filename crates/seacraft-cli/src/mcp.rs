@@ -1068,10 +1068,7 @@ impl McpServer {
         };
         let (mut surface, report) =
             seacraft_core::offsets_fit::fit(&table, &opts).map_err(|e| {
-                let found = seacraft_core::offsets_fit::issues(&table, &opts)
-                    .map(|f| f.len())
-                    .unwrap_or(0);
-                if found > 0 {
+                if let Some(found) = seacraft_core::offsets_fit::leaving_out_reads(&table, &opts) {
                     format!(
                         "import_offsets: {e} (`leave_out_problems: true` leaves out what the fit refuses, {found} stations' worth, and fits the rest)"
                     )

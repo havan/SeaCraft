@@ -2662,6 +2662,7 @@ impl App {
         if self.new_design.is_some()
             || self.project_settings.is_some()
             || self.transform_dialog.is_some()
+            || self.import_dialog.is_some()
             || self.autosave_prompt_open()
         {
             return;

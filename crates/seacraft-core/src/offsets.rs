@@ -380,7 +380,7 @@ pub fn csv_wide(table: &TableOfOffsets, ends: &TableOfOffsets) -> String {
 
 /// The stations an export writes: the table's and the ends, by `x`, leaving out those the hull
 /// does not reach (no keel or sheer to give).
-fn written_stations<'a>(
+pub fn written_stations<'a>(
     table: &'a TableOfOffsets,
     ends: &'a TableOfOffsets,
 ) -> Vec<&'a OffsetStation> {
@@ -466,7 +466,7 @@ pub fn html_tr(table: &TableOfOffsets, title: &str, tr: Tr) -> String {
         let _ = writeln!(
             out,
             "<td>{:.3}</td><td>{:.3}</td><td>{:.3}</td></tr>",
-            s.keel_z, s.deck_z, s.half_beam
+            s.keel_z, s.sheer_z, s.half_beam
         );
     }
     out.push_str("</tbody>\n</table>\n");
@@ -561,7 +561,7 @@ pub fn pdf_tr(
             .map(|(i, s)| {
                 let mut row = vec![station(i), x(s.x)];
                 row.extend(s.waterline_half_breadths.iter().map(|v| cell(*v)));
-                row.extend([height(s.keel_z), height(s.deck_z), length(s.half_beam)]);
+                row.extend([height(s.keel_z), height(s.sheer_z), length(s.half_beam)]);
                 row
             })
             .collect();
@@ -674,6 +674,32 @@ mod tests {
                 "{what}: {got:?}"
             );
         }
+    }
+
+    /// The printed table's sheer column is the deck edge, as the CSV's is, not the crown of a
+    /// cambered deck.
+    #[test]
+    fn the_printed_sheer_is_the_deck_edge() {
+        let table = TableOfOffsets {
+            keel_z: 0.0,
+            waterlines_m: vec![],
+            buttocks_m: vec![],
+            stations: vec![OffsetStation {
+                x: 1.0,
+                keel_z: 0.0,
+                deck_z: 1.1,
+                sheer_z: 1.0,
+                half_beam: 1.0,
+                sheer_half_breadth: 1.0,
+                waterline_half_breadths: vec![],
+                buttock_heights: vec![],
+            }],
+        };
+        let page = html(&table, "t");
+        assert!(
+            page.contains("<td>0.000</td><td>1.000</td><td>1.000</td>"),
+            "{page}"
+        );
     }
 
     /// A station the hull does not reach is not written: it has no keel or sheer to give.

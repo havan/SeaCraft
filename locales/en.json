@@ -789,7 +789,7 @@
   "import_offsets.leave_out": "Leave out {what}",
   "import_offsets.no_problems": "Nothing: the fit reads every station.",
   "import_offsets.not_fitted": "Not fitted: {error}",
-  "import_offsets.note": "SeaCraft fits a smooth hull through the table's readings and reports how far it passes from each. Expect to fair it afterwards: hard chines come through only where the table gives them (the CSV SeaCraft writes has none yet), and a keel, skeg or bulb below the canoe body is smoothed over.",
+  "import_offsets.note": "SeaCraft fits a smooth hull through the table's readings and reports how far it passes from each. Expect to fair it afterwards: hard chines come through only where the table gives them (the CSV SeaCraft writes has none yet), and a keel, skeg or bulb below the canoe body is smoothed over, or left out where the fit cannot read it: check for what is missing.",
   "import_offsets.options": "Options",
   "import_offsets.problems": "What the fit cannot read",
   "import_offsets.problems_hint": "Ticked, it is left out and the hull is drawn across it; unticked, the fit refuses the table.",

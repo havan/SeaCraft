@@ -163,3 +163,43 @@ fn leave_out_problems_gets_past_a_slip() {
     );
     assert!(!out.status.success(), "a negative draft is refused");
 }
+
+/// The hint names `--leave-out-problems` only when leaving out gets a table that fits: here
+/// leaving out the blank station would leave one station.
+#[test]
+fn the_leave_out_hint_is_not_a_dead_end() {
+    let dir = workdir("dead-end");
+    std::fs::write(
+        dir.join("two.csv"),
+        "station_x,keel,sheer,sheer_hb,wl:0.25,wl:0.5,wl:0.75\n\
+         0,0,1,0.5,0.4,0.48,0.5\n1,0,1,0.5,,,\n",
+    )
+    .unwrap();
+    let out = run(&dir, &["import-offsets", "two.csv", "-o", "two.fef"]);
+    assert!(!out.status.success());
+    let err = text(&out.stderr);
+    assert!(!err.contains("--leave-out-problems"), "{err}");
+}
+
+/// Without `--draft`, the notice is on stderr with `--json` too, and stdout stays JSON.
+#[test]
+fn the_missing_draft_notice_is_given_with_json() {
+    let dir = workdir("no-draft-json");
+    std::fs::write(
+        dir.join("box.csv"),
+        "station_x,keel,sheer,sheer_hb,wl:0.25,wl:0.5,wl:0.75\n\
+         0,0,1,0.5,0.4,0.48,0.5\n1,0,1,0.5,0.4,0.48,0.5\n2,0,1,0.5,0.4,0.48,0.5\n",
+    )
+    .unwrap();
+    let out = run(
+        &dir,
+        &["import-offsets", "box.csv", "-o", "box.fef", "--json"],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    serde_json::from_str::<serde_json::Value>(&text(&out.stdout)).expect("stdout is JSON");
+    assert!(
+        text(&out.stderr).contains("--draft"),
+        "{}",
+        text(&out.stderr)
+    );
+}

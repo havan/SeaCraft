@@ -2006,10 +2006,7 @@ fn cmd_import_offsets(a: ImportOffsetsArgs, tr: Tr) -> Result<()> {
         Ok(fitted) => fitted,
         Err(e) => {
             // Name the switch when leaving out would get past the refusal.
-            let found = offsets_fit::issues(&table, &opts)
-                .map(|f| f.len())
-                .unwrap_or(0);
-            if found > 0 {
+            if let Some(found) = offsets_fit::leaving_out_reads(&table, &opts) {
                 anyhow::bail!(
                     "{e}\n{}",
                     tr.fmt(
@@ -2046,6 +2043,9 @@ fn cmd_import_offsets(a: ImportOffsetsArgs, tr: Tr) -> Result<()> {
         v["left_out"] = serde_json::to_value(&left_out)?;
         println!("{}", serde_json::to_string_pretty(&v)?);
         eprintln!("{}", tr.fmt(Key::CliCommonWrote, &[("path", &path)]));
+        if a.draft.is_none() {
+            eprintln!("{}", tr.s(Key::CliImportOffsetsNoDraft));
+        }
         return Ok(());
     }
     println!(
@@ -2970,7 +2970,7 @@ fn cmd_offsets(a: OffsetsArgs, tr: Tr) -> Result<()> {
                 Key::CliCommonWrote,
                 &[("path", &path.display().to_string())]
             ),
-            table.stations.len() + ends.stations.len(),
+            offsets::written_stations(&table, &ends).len(),
             table.waterlines_m.len()
         ));
     }

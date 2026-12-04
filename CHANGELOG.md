@@ -20,8 +20,8 @@ Versions follow [semantic versioning](https://semver.org/), with `0.x` meaning t
     drawn over the table's readings, refitted in the background as you change them. *Import* installs what the
     preview shows. The command line, MCP and the control channel leave out the same problems when asked
     (`--leave-out-problems`, `leave_out_problems`) and list what they left out.
-  - What the fit cannot read: a reading that disagrees with the others by more than 2 % of the beam or juts out of
-    its section (a typing slip), a station with blank cells, a section in two pieces (a bulbous bow), chines that
+  - What the fit cannot read: a reading that disagrees with the others by more than 2 % of the beam (10 mm at
+    least) or juts out of its section (a typing slip), a station with blank cells, a section in two pieces (a bulbous bow), chines that
     meet. Each can be left out: the reading, or the station, with the hull drawn across it. Disagreements over
     1 mm are warned about; a reading a little past the sheer (a waterline at the sheer height, rounded) is taken as
     the sheer; tumblehome is fitted; an overhang station above every waterline is fitted from its keel and sheer.

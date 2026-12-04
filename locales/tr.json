@@ -789,7 +789,7 @@
   "import_offsets.leave_out": "Dışarıda bırak: {what}",
   "import_offsets.no_problems": "Hiçbiri: fit her postayı okuyor.",
   "import_offsets.not_fitted": "Oturtulamadı: {error}",
-  "import_offsets.note": "SeaCraft tablonun okumalarından geçen düzgün bir tekne oturtur ve her birinden ne kadar uzak geçtiğini bildirir. Ardından fayrlamanız gerekir: sert çineler yalnızca tablo verdiğinde gelir (SeaCraft'ın yazdığı CSV'de henüz yok), karina altındaki omurga, skeg ya da balb yumuşatılır.",
+  "import_offsets.note": "SeaCraft tablonun okumalarından geçen düzgün bir tekne oturtur ve her birinden ne kadar uzak geçtiğini bildirir. Ardından fayrlamanız gerekir: sert çineler yalnızca tablo verdiğinde gelir (SeaCraft'ın yazdığı CSV'de henüz yok), karina altındaki omurga, skeg ya da balb yumuşatılır ya da fit okuyamadığında dışarıda bırakılır: eksik kalanı kontrol edin.",
   "import_offsets.options": "Seçenekler",
   "import_offsets.problems": "Fitin okuyamadıkları",
   "import_offsets.problems_hint": "İşaretliyse dışarıda bırakılır ve tekne üzerinden geçirilir; işaretsizse fit tabloyu reddeder.",

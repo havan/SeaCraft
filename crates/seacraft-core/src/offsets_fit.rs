@@ -234,6 +234,15 @@ pub fn leave_out(table: &OffsetsTable, leave: &[LeaveOut]) -> OffsetsTable {
     out
 }
 
+/// How many problems [`resolve`] leaves out, when leaving them out gets a table the fit reads:
+/// `None` when there is nothing to leave out, or leaving it out still leaves a table the fit
+/// refuses (one station left, say). What a hint to leave out problems can promise.
+pub fn leaving_out_reads(table: &OffsetsTable, opts: &FitOptions) -> Option<usize> {
+    let (resolved, applied) = resolve(table, opts).ok()?;
+    let reads = issues(&resolved, opts).is_ok_and(|left| left.is_empty());
+    (reads && !applied.is_empty()).then_some(applied.len())
+}
+
 /// Leave out what the fit refuses until it refuses nothing: the issues found, round after
 /// round, each with the remedy applied. A station still refused after a reading of it was left
 /// out is left out whole. An error is a refusal of the table as a whole.

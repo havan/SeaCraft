@@ -336,3 +336,27 @@ fn a_draft_below_the_fitted_hull_is_refused() {
         s.settings.draft
     );
 }
+
+/// The import dialog owns the keyboard: Ctrl+N does not open New design behind it.
+#[test]
+fn shortcuts_wait_while_the_import_dialog_is_open() {
+    let path = scratch("keys.csv");
+    std::fs::write(&path, BOX_TABLE).unwrap();
+    let mut w = Window::new(App::headless_empty());
+    w.import(&path);
+    assert!(w.app.import_dialog().is_some());
+    let ev = |pressed| egui::Event::Key {
+        key: egui::Key::N,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+    };
+    w.frame(vec![ev(true), ev(false)]);
+    w.frame(vec![]);
+    assert!(
+        !w.app.new_design_open(),
+        "Ctrl+N waits for the import dialog"
+    );
+    assert!(w.app.import_dialog().is_some());
+}
