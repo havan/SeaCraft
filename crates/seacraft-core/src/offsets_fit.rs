@@ -368,9 +368,18 @@ fn section_pieces(
     let mut merged: Vec<(Yz, Option<usize>)> = Vec::with_capacity(pts.len());
     for (p, tag) in pts {
         match merged.last_mut() {
-            Some((q, qtag)) if (p.0 - q.0).hypot(p.1 - q.1) < SAME_POINT_M => {
-                *qtag = qtag.or(tag);
-            }
+            Some((q, qtag)) if (p.0 - q.0).hypot(p.1 - q.1) < SAME_POINT_M => match (*qtag, tag) {
+                (Some(a), Some(b)) if !on_centreline => {
+                    return Err(format!(
+                        "{at}: chines {} and {} meet; chines must stay apart along the whole hull",
+                        a.min(b) + 1,
+                        a.max(b) + 1
+                    ));
+                }
+                // Chines that run into a stem on the centreline: each keeps its row there.
+                (Some(_), Some(_)) => merged.push((p, tag)),
+                _ => *qtag = qtag.or(tag),
+            },
             _ => merged.push((p, tag)),
         }
     }

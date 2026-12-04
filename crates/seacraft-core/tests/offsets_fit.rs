@@ -282,6 +282,46 @@ fn v_bottom_prism_with_transoms() {
     assert!(chine.iter().all(|&c| c), "every chine edge creased");
 }
 
+/// Chines that meet (two at one point, one on the keel or at the sheer) are refused with the
+/// station, never a panic: meeting chines are the obvious stand-in for a chine that ends partway.
+#[test]
+fn chines_that_meet_are_refused() {
+    let table = |at: usize, chines: Vec<(f64, f64)>| OffsetsTable {
+        stations: steps(0.0, 2.0, 0.5)
+            .into_iter()
+            .enumerate()
+            .map(|(i, x)| StationOffsets {
+                x,
+                keel_z: 0.0,
+                sheer_z: 0.6,
+                sheer_half_breadth: Some(0.6),
+                half_breadths: vec![(0.1, 0.25), (0.5, 0.575)],
+                buttocks: vec![],
+                chines: if i == at {
+                    chines.clone()
+                } else {
+                    vec![(0.4, 0.15), (0.55, 0.3)]
+                },
+            })
+            .collect(),
+        stem: vec![],
+        stern: vec![],
+    };
+    for (what, chines) in [
+        ("two chines at one point", vec![(0.4, 0.15), (0.4, 0.15)]),
+        ("a chine on the keel", vec![(0.0, 0.0), (0.55, 0.3)]),
+        ("a chine at the sheer", vec![(0.4, 0.15), (0.6, 0.6)]),
+    ] {
+        let r = std::panic::catch_unwind(|| fit(&table(2, chines.clone()), &FitOptions::default()));
+        let r = r.unwrap_or_else(|_| panic!("{what}: panicked"));
+        let e = r.err().unwrap_or_else(|| panic!("{what}: fitted"));
+        assert!(
+            e.contains("x = 1.000") && e.contains("chine"),
+            "{what}: {e}"
+        );
+    }
+}
+
 /// A flat-bottom skiff: rocker `z = 0.05 ((x − 2)/2)²`, chine at the bottom's height with
 /// half-breadth `0.5 (1 − (x/4)²)`, straight flared sides, a raked stem at `x` 4 to 4.2.
 #[test]
