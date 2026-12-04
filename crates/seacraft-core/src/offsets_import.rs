@@ -17,7 +17,8 @@
 //!   `chine_height` (ordinate: chine number, 1 the lowest; value: `y` or model `z`); `stem` and
 //!   `stern` (ordinate: height above the baseline, value: `x` of that end's profile on the
 //!   centreline; no station).
-//! * **Wide**, what a person types from a printed table: optional `baseline,<v>` and
+//! * **Wide**, what a person types from a printed table, and what the Offsets view copies
+//!   ([`crate::offsets::csv_wide`]): optional `baseline,<v>` and
 //!   `units,<m|mm|ft|ft-in-8>` rows, then a header whose first cell is `station_x` and whose other
 //!   cells are `keel`, `sheer`, `sheer_hb`, `wl:<height>`, `bt:<offset>`, `ch<n>:y` and `ch<n>:z`,
 //!   in any order, then one row per station. In this layout `keel`, `sheer`, `bt:` and `ch<n>:z`
@@ -415,6 +416,12 @@ fn parse_wide(text: &str) -> Result<OffsetsTable, String> {
             "station_x" => break (n, c.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
             "units" if c.len() == 2 => unit = Unit::parse(c[1], n)?,
             "baseline" if c.len() == 2 => baseline_cell = Some((n, c[1].to_string())),
+            // The Offsets view's display table, which SeaCraft 0.8.0 copied.
+            "x (m)" => {
+                return Err(format!(
+                    "line {n}: this is the table the Offsets view showed, without the sheer or the ends; copy it again from the Offsets view, which now copies it in the layout read here"
+                ))
+            }
             _ => {
                 return Err(format!(
                     "line {n}: expected `baseline,<value>`, `units,<unit>` or the header starting station_x"
@@ -572,6 +579,14 @@ station_x,keel,sheer,sheer_hb,wl:0.25,wl:0.5,bt:0.125
             parse("station_x,keel,sheer,wl:0.1,wl:0.2,wl:0.3\n1.0,0,1,-,,0.3\n2,0,1,0.1,0.2,0.3\n")
                 .unwrap();
         assert_eq!(t.stations[0].half_breadths, vec![(0.3, 0.3)]);
+    }
+
+    /// The Offsets view's display table, as SeaCraft 0.8.0 copied it, is refused with what to do.
+    #[test]
+    fn the_old_offsets_view_copy_says_to_copy_again() {
+        let e = parse("x (m),Keel z (m),Deck z (m),Half beam (m),WL 0.51 (m)\n0.1,0,1,1,0.5\n")
+            .unwrap_err();
+        assert!(e.contains("line 1") && e.contains("copy it again"), "{e}");
     }
 
     /// A spreadsheet's "CSV UTF-8": a byte-order mark, CRLF, and short rows padded with empty cells.

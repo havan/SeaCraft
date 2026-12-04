@@ -152,6 +152,64 @@ fn fit_refuses_offsets_that_disagree() {
     assert!(e.contains("2.000") && e.contains("0.500"), "{e}");
 }
 
+/// A top waterline at the sheer height, written a hair above it (the export rounds waterline
+/// heights to 4 decimals, a printed table to its precision), is the sheer: within 1 mm silently,
+/// within the slip limit with a warning. Further past the sheer it is refused.
+#[test]
+fn a_reading_just_past_the_sheer_is_the_sheer() {
+    for (above, warned) in [(0.0005, false), (0.004, true)] {
+        let mut table = wigley_table(&steps(0.0, L, 1.0), &steps(0.125, D, 0.125), false);
+        for st in &mut table.stations {
+            st.half_breadths.last_mut().unwrap().0 = D + above;
+        }
+        let (_, r) = fit(&table, &FitOptions::default())
+            .unwrap_or_else(|e| panic!("{above} m past the sheer: {e}"));
+        let disagree = r
+            .warnings
+            .iter()
+            .any(|w| matches!(w, FitWarning::PastSheer { .. }));
+        assert_eq!(disagree, warned, "{above} m: {:?}", r.warnings);
+    }
+    let mut table = wigley_table(&steps(0.0, L, 1.0), &steps(0.125, D, 0.125), false);
+    table.stations[3].half_breadths.last_mut().unwrap().0 = D + 0.05;
+    let Err(e) = fit(&table, &FitOptions::default()) else {
+        panic!("50 mm past the sheer is refused");
+    };
+    assert!(e.contains("3.000") && e.contains("beyond the sheer"), "{e}");
+}
+
+/// The demo's table at the defaults the CLI and the Offsets view use (21 stations, 6 waterlines,
+/// 4 buttocks), whose top waterline is the sheer height, read back. Frozen SeaCraft output
+/// (`docs/oracles.md` §56).
+#[test]
+fn demo_default_table_round_trip() {
+    use seacraft_core::offsets;
+    let src = seacraft_core::demo::demo_hull(true);
+    let hull = Hull::new(&src, FitOptions::default().subdivision);
+    let wls = offsets::default_waterlines(&hull, 6);
+    let bts = offsets::default_buttocks(&hull, 4);
+    let table = offsets::table_of_offsets(&hull, 21, &wls, &bts);
+    let ends = offsets::end_stations(&hull, &wls, &bts);
+    for (layout, csv) in [
+        ("long", offsets::csv_long(&table, &ends)),
+        ("wide", offsets::csv_wide(&table, &ends)),
+    ] {
+        let parsed = seacraft_core::offsets_import::parse(&csv).unwrap();
+        let (s, r) =
+            fit(&parsed, &FitOptions::default()).unwrap_or_else(|e| panic!("{layout}: {e}"));
+        let (want, got) = (measure(&src, 0.62), measure(&s, 0.62));
+        let dv = (got.volume_m3 - want.volume_m3) / want.volume_m3;
+        println!(
+            "demo default table ({layout}): worst {:.5} mean {:.5} V {:+.3} %",
+            r.worst_m,
+            r.mean_m,
+            100.0 * dv
+        );
+        assert!(r.worst_m < 0.006, "{layout}: worst {}", r.worst_m);
+        assert!(dv.abs() < 0.005, "{layout}: volume {:+.3} %", 100.0 * dv);
+    }
+}
+
 /// The kayık example, decked, with a keel that rises steeply into its stem and stern: its table of
 /// offsets read back. The correction pulls the net's lowest control point below the table's keel to
 /// bring the refined keel down onto it, and SeaCraft measures drafts from the lowest control point,

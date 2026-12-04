@@ -308,13 +308,7 @@ pub fn end_stations(hull: &Hull, waterlines_m: &[f64], buttocks_m: &[f64]) -> Ta
 /// above the keel) and its `buttock_height` rows (ordinate: buttock offset, value: model `z`).
 /// A cell the station does not reach has no row, nor does a station the hull does not reach.
 pub fn csv_long(table: &TableOfOffsets, ends: &TableOfOffsets) -> String {
-    let mut stations: Vec<&OffsetStation> = table
-        .stations
-        .iter()
-        .chain(&ends.stations)
-        .filter(|st| st.deck_z > st.keel_z && st.sheer_z > st.keel_z)
-        .collect();
-    stations.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let stations = written_stations(table, ends);
     let mut text = String::from("kind,station_x,ordinate,value\n");
     let _ = writeln!(text, "baseline,,,{:.6}", table.keel_z);
     for st in stations {
@@ -337,6 +331,67 @@ pub fn csv_long(table: &TableOfOffsets, ends: &TableOfOffsets) -> String {
         }
     }
     text
+}
+
+/// The tables in the wide layout a person types from a printed table, which
+/// [`crate::offsets_import::parse`] reads back as it reads [`csv_long`]: a `baseline` row (the
+/// keel, which the heights rise from), a header (`station_x,keel,sheer,sheer_hb`, a `wl:<height>`
+/// column per waterline, a `bt:<offset>` column per buttock), then a row per station, `ends`
+/// included and sorted by `x`. Heights are above the keel, half-breadths and offsets from the
+/// centreline, in metres; a cell the station does not reach is empty. A spreadsheet opens it as
+/// the table, and the import takes it as it is.
+pub fn csv_wide(table: &TableOfOffsets, ends: &TableOfOffsets) -> String {
+    let base = table.keel_z;
+    let mut text = String::new();
+    let _ = writeln!(text, "baseline,{base:.6}");
+    text.push_str("station_x,keel,sheer,sheer_hb");
+    for wl in &table.waterlines_m {
+        let _ = write!(text, ",wl:{wl:.4}");
+    }
+    for b in &table.buttocks_m {
+        let _ = write!(text, ",bt:{b:.4}");
+    }
+    text.push('\n');
+    for st in written_stations(table, ends) {
+        let _ = write!(
+            text,
+            "{:.4},{:.6},{:.6},{:.6}",
+            st.x,
+            st.keel_z - base,
+            st.sheer_z - base,
+            st.sheer_half_breadth
+        );
+        for y in &st.waterline_half_breadths {
+            text.push(',');
+            if let Some(y) = y {
+                let _ = write!(text, "{y:.6}");
+            }
+        }
+        for z in &st.buttock_heights {
+            text.push(',');
+            if let Some(z) = z {
+                let _ = write!(text, "{:.6}", z - base);
+            }
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// The stations an export writes: the table's and the ends, by `x`, leaving out those the hull
+/// does not reach (no keel or sheer to give).
+fn written_stations<'a>(
+    table: &'a TableOfOffsets,
+    ends: &'a TableOfOffsets,
+) -> Vec<&'a OffsetStation> {
+    let mut stations: Vec<&OffsetStation> = table
+        .stations
+        .iter()
+        .chain(&ends.stations)
+        .filter(|st| st.deck_z > st.keel_z && st.sheer_z > st.keel_z)
+        .collect();
+    stations.sort_by(|a, b| a.x.total_cmp(&b.x));
+    stations
 }
 
 fn esc(s: &str) -> String {
@@ -647,6 +702,50 @@ mod tests {
         let csv = csv_long(&table, &none);
         assert!(csv.contains("keel_height,1.0000"), "{csv}");
         assert!(!csv.contains(",2.0000,"), "{csv}");
+    }
+
+    /// The wide copy reads back as the same table as the long export: the same stations, ends
+    /// included, and the same readings (to the 4 decimals the wide copy writes).
+    #[test]
+    fn csv_wide_reads_back_as_csv_long_does() {
+        let s = crate::demo::demo_hull(false);
+        let hull = Hull::new(
+            &s,
+            SubdivisionOptions {
+                level: 2,
+                mode: SubdivisionMode::Loop,
+            },
+        );
+        let wls = default_waterlines(&hull, 8);
+        let bts = default_buttocks(&hull, 4);
+        let table = table_of_offsets(&hull, 12, &wls, &bts);
+        let ends = end_stations(&hull, &wls, &bts);
+        let long = crate::offsets_import::parse(&csv_long(&table, &ends)).unwrap();
+        let wide_text = csv_wide(&table, &ends);
+        assert!(wide_text
+            .lines()
+            .nth(1)
+            .unwrap()
+            .starts_with("station_x,keel,sheer,sheer_hb,wl:"));
+        let wide = crate::offsets_import::parse(&wide_text).unwrap();
+        assert_eq!(wide.stations.len(), long.stations.len());
+        assert_eq!(wide.stations.len(), 14, "12 stations and the two ends");
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-4;
+        for (w, l) in wide.stations.iter().zip(&long.stations) {
+            assert!(close(w.x, l.x) && close(w.keel_z, l.keel_z) && close(w.sheer_z, l.sheer_z));
+            assert!(close(
+                w.sheer_half_breadth.unwrap(),
+                l.sheer_half_breadth.unwrap()
+            ));
+            assert_eq!(w.half_breadths.len(), l.half_breadths.len(), "x = {}", w.x);
+            assert_eq!(w.buttocks.len(), l.buttocks.len(), "x = {}", w.x);
+            for (a, b) in w.half_breadths.iter().zip(&l.half_breadths) {
+                assert!(close(a.0, b.0) && close(a.1, b.1), "{a:?} {b:?}");
+            }
+            for (a, b) in w.buttocks.iter().zip(&l.buttocks) {
+                assert!(close(a.0, b.0) && close(a.1, b.1), "{a:?} {b:?}");
+            }
+        }
     }
 
     fn barge(length: f64, beam: f64, depth: f64) -> Surface {

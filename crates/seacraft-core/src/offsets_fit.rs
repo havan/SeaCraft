@@ -83,13 +83,24 @@ pub enum FitWarning {
     /// A station with fewer than three readings besides its keel and sheer: the net between them
     /// is a guess.
     SparseStation { x: f64, points: usize },
-    /// A reading the station's other readings disagree with by more than 1 mm, but by less than
-    /// the slip the fit refuses (2 % of the beam, at least 10 mm): drawing precision, most likely
-    /// near a flat part of the section. The hull passes through every reading.
     /// The net's lowest control point lies this far below the table's keel (more than 1 mm):
     /// a draft read off the drawing needs it added before it is set in the project. A draft given
     /// with the import is converted already.
     KeelDatum { below_m: f64 },
+    /// A reading past the sheer by more than 1 mm, but by less than the slip the fit refuses: a
+    /// waterline at the sheer height, rounded (to its printed precision, or to the 4 decimals
+    /// SeaCraft writes heights with). It is taken as the sheer.
+    PastSheer {
+        x: f64,
+        /// The reading's half-breadth and height, metres.
+        y_m: f64,
+        z_m: f64,
+        /// Its distance from the sheer, metres.
+        by_m: f64,
+    },
+    /// A reading the station's other readings disagree with by more than 1 mm, but by less than
+    /// the slip the fit refuses (2 % of the beam, at least 10 mm): drawing precision, most likely
+    /// near a flat part of the section. The hull passes through every reading.
     Disagreement {
         x: f64,
         /// The waterline or buttock the reading lies on.
@@ -115,6 +126,15 @@ impl FitWarning {
             FitWarning::KeelDatum { below_m } => tr.fmt(
                 Key::FitWarningKeelDatum,
                 &[("mm", &format!("{:.1}", below_m * 1000.0))],
+            ),
+            FitWarning::PastSheer { x, y_m, z_m, by_m } => tr.fmt(
+                Key::FitWarningPastSheer,
+                &[
+                    ("x", &format!("{x:.3}")),
+                    ("y", &format!("{y_m:.3}")),
+                    ("z", &format!("{z_m:.3}")),
+                    ("by", &format!("{:.1}", by_m * 1000.0)),
+                ],
             ),
             FitWarning::Disagreement {
                 x,
@@ -457,10 +477,28 @@ fn section_pieces(
         merged.insert(0, keel);
     }
     if !on_centreline {
-        // The sheer ends the section: a reading after it makes the section turn back on itself.
+        // The sheer ends the section: a reading after it makes the section turn back on itself,
+        // unless it is the sheer, rounded (a waterline at the sheer height, written to the
+        // table's precision): within the slip limit it is taken as the sheer.
         let sheer = (st.sheer_half_breadth.unwrap_or(0.0), st.sheer_z);
+        let from_sheer = |p: Yz| (p.0 - sheer.0).hypot(p.1 - sheer.1);
+        while let Some(&(last, tag)) = merged.last() {
+            let by = from_sheer(last);
+            if by < SAME_POINT_M || tag.is_some() || by > slip_m {
+                break;
+            }
+            merged.pop();
+            if by > DISAGREE_M {
+                warnings.push(FitWarning::PastSheer {
+                    x: st.x,
+                    y_m: last.0,
+                    z_m: last.1,
+                    by_m: by,
+                });
+            }
+        }
         let last = merged.last().expect("the keel").0;
-        if (last.0 - sheer.0).hypot(last.1 - sheer.1) >= SAME_POINT_M {
+        if from_sheer(last) >= SAME_POINT_M {
             return Err(format!(
                 "{at}: the reading y = {:.3} m at z = {:.3} m lies beyond the sheer: the section would turn back on itself; check the table (a section in two pieces, such as through a bulbous bow, is not supported)",
                 last.0, last.1

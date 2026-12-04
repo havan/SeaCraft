@@ -2288,6 +2288,13 @@ $BWL = B$, $LWL = L$. The table is written by the test from the equation, never 
   warning, worst reading 6.51 mm (asserted: every disagreement between 1 and 10 mm, worst below 7 mm). A limit of
   1 mm, as first written, refuses this table; the limit is now 2 % of the beam with a 10 mm floor, and
   `fit_refuses_offsets_that_disagree` (0.1 m typed for about 0.3 m) is still refused.
+- `demo_default_table_round_trip`: the demo's table at the defaults `seacraft offsets` and the Offsets view use
+  (21 stations, 6 waterlines, 4 buttocks, end stations), read back from the long CSV and from the wide one the
+  view copies. Its top waterline is the sheer height, written to 4 decimals, so it lies 0.03 mm above the sheer;
+  the fit refused it as a section turning back on itself until a reading within the slip limit of the sheer was
+  taken as the sheer (`a_reading_just_past_the_sheer_is_the_sheer`: 0.5 mm silently, 4 mm with a warning, 50 mm
+  refused). Measured, both layouts alike: worst reading 5.0 mm, volume at 0.62 m 0.471 % below the demo's
+  (asserted: worst below 6 mm, volume within 0.5 %). Frozen SeaCraft output, like the demo's round trip.
 
 With the correction passes turned off (`max_passes = 0`) the volume is 1.09 % low and the first three tests fail;
 §44's example records the same inward pull (1.2 % low without its row scales).
