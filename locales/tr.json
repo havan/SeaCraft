@@ -1701,6 +1701,7 @@
   "status.heel_condition_gone": "Meyil görünümü: o yükleme durumu artık yok; yalın tekne gösteriliyor",
   "status.import_fitting": "{path} tablosuna tekne oturtuluyor…",
   "status.imported_offsets": "Tekne {stations} postaya oturtuldu: her okumaya en çok {worst} mm (ortalama {mean} mm) uzak. Tasarım su çekimini proje ayarlarında verin.",
+  "status.imported_offsets_datum": "Tekne {stations} postaya oturtuldu: her okumaya en çok {worst} mm (ortalama {mean} mm) uzak. Tasarım su çekimini proje ayarlarında, çizimdekine {mm} mm ekleyerek verin: SeaCraft su çekimini tablonun omurgasının {mm} mm altındaki en alt kontrol noktasından ölçer.",
   "status.kg_unset": "önce KG girin",
   "status.loading_condition_gone": "o yükleme durumu artık yok",
   "status.materials_added": "{condition} durumuna {item} ({mass} t) eklendi",

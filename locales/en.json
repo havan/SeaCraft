@@ -1701,6 +1701,7 @@
   "status.heel_condition_gone": "Heel view: that loading condition is gone; showing the bare hull",
   "status.import_fitting": "Fitting a hull to {path}…",
   "status.imported_offsets": "Hull fitted to {stations} stations: within {worst} mm of every reading (mean {mean} mm). Set the design draft in the project settings.",
+  "status.imported_offsets_datum": "Hull fitted to {stations} stations: within {worst} mm of every reading (mean {mean} mm). Set the design draft in the project settings, adding {mm} mm to the drawing's: SeaCraft measures drafts from the lowest control point, {mm} mm below the table's keel.",
   "status.kg_unset": "set KG first",
   "status.loading_condition_gone": "that loading condition is gone",
   "status.materials_added": "Added {item} ({mass} t) to {condition}",

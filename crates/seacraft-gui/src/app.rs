@@ -7469,14 +7469,23 @@ impl App {
                 for w in &result.report.warnings {
                     self.log(Level::Warning, w.message(tr));
                 }
+                // Without a draft from the import, the one set later is read off the drawing:
+                // the status ends on the correction it needs (FitReport::keel_below_table_m).
+                let below = result.report.keel_below_table_m;
+                let key = if draft.is_none() && below > 1e-3 {
+                    Key::StatusImportedOffsetsDatum
+                } else {
+                    Key::StatusImportedOffsets
+                };
                 self.log(
                     Level::Info,
                     tr.fmt(
-                        Key::StatusImportedOffsets,
+                        key,
                         &[
                             ("stations", &stations.to_string()),
                             ("worst", &format!("{:.2}", result.report.worst_m * 1000.0)),
                             ("mean", &format!("{:.2}", result.report.mean_m * 1000.0)),
+                            ("mm", &format!("{:.1}", below * 1000.0)),
                         ],
                     ),
                 );

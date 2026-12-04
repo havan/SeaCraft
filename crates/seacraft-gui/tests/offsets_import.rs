@@ -169,3 +169,30 @@ fn a_fit_overtaken_by_another_model_is_dropped() {
         w.app.status()
     );
 }
+
+/// A hull whose net keel the fit pulls below the table's keel (the kayık example's table, 87 mm):
+/// the status that ends the import says to add that to the drawing's draft, since the dialog
+/// takes no draft and SeaCraft measures drafts from the lowest control point.
+#[test]
+fn the_status_names_the_draft_correction() {
+    use seacraft_core::examples::{build, Example};
+    use seacraft_core::hydro::Hull;
+    use seacraft_core::offsets;
+    let (src, _) = build(Example::Kayik9m).unwrap();
+    let hull = Hull::new(
+        &src,
+        seacraft_core::offsets_fit::FitOptions::default().subdivision,
+    );
+    let wls = offsets::default_waterlines(&hull, 12);
+    let bts = offsets::default_buttocks(&hull, 6);
+    let table = offsets::table_of_offsets(&hull, 24, &wls, &bts);
+    let ends = offsets::end_stations(&hull, &wls, &bts);
+    let path = scratch("kayik.csv");
+    std::fs::write(&path, offsets::csv_long(&table, &ends)).unwrap();
+    let mut w = Window::new(App::headless_empty());
+    w.import(&path);
+    w.wait_for_model();
+    let status = w.app.status().to_owned();
+    assert!(status.contains("87."), "{status}");
+    assert!(status.contains("draft"), "{status}");
+}
