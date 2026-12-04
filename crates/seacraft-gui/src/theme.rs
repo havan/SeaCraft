@@ -767,7 +767,7 @@ mod tests {
     }
 
     /// Every GUI source except this one. A new module must be added here.
-    const SOURCES: [(&str, &str); 34] = [
+    const SOURCES: [(&str, &str); 35] = [
         ("analysis_views.rs", include_str!("analysis_views.rs")),
         ("app.rs", include_str!("app.rs")),
         ("builder_materials.rs", include_str!("builder_materials.rs")),
@@ -789,6 +789,7 @@ mod tests {
             include_str!("heel_view/geometry.rs"),
         ),
         ("history.rs", include_str!("history.rs")),
+        ("import_dialog.rs", include_str!("import_dialog.rs")),
         ("jobs.rs", include_str!("jobs.rs")),
         ("lib.rs", include_str!("lib.rs")),
         ("main.rs", include_str!("main.rs")),

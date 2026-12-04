@@ -1,5 +1,6 @@
-//! File ▸ New ▸ From a table of offsets…, driven headlessly: the dialog takes a path, the fit runs
-//! off the window thread, and the fitted hull becomes the model.
+//! File ▸ New ▸ From a table of offsets…, driven headlessly: the file dialog takes a path, the
+//! import dialog fits off the window thread and lists what it would leave out, and *Import*
+//! makes the fitted hull the model.
 
 use egui::accesskit::Role;
 use seacraft_gui::App;
@@ -101,16 +102,28 @@ impl Window {
         self.click("OK");
     }
 
-    /// Frames until the fit's job has finished, or a time limit.
-    fn wait_for_model(&mut self) {
-        for _ in 0..500 {
-            if self.app.surface().is_some() && !self.app.import_running() {
+    /// Frames until the import dialog's fit for its current choices has finished.
+    fn wait_for_fit(&mut self) {
+        for _ in 0..1000 {
+            let dialog = self.app.import_dialog().expect("the import dialog is open");
+            if dialog.current().is_some() {
+                self.frame(vec![]);
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
             self.frame(vec![]);
         }
         panic!("the fit did not finish: {}", self.app.status());
+    }
+
+    /// Wait for the fit and press *Import*.
+    fn wait_for_model(&mut self) {
+        self.wait_for_fit();
+        self.click("Import");
+        assert!(
+            self.app.import_dialog().is_none(),
+            "Import closes the dialog"
+        );
     }
 }
 
@@ -122,8 +135,9 @@ fn importing_a_table_of_offsets_installs_the_fitted_hull() {
     w.import(&path);
     assert!(
         !w.app.dialog_open(),
-        "the dialog closes once the table is read"
+        "the file dialog closes once the table is read"
     );
+    assert!(w.app.import_dialog().is_some(), "the import dialog opens");
     w.wait_for_model();
     let s = w.app.surface().expect("a model");
     assert!(s.points.len() > 20, "a fitted net");
@@ -159,9 +173,10 @@ fn a_fit_overtaken_by_another_model_is_dropped() {
     std::fs::write(&path, BOX_TABLE).unwrap();
     let mut w = Window::new(App::headless_empty());
     w.import(&path);
-    assert!(w.app.import_running(), "the fit runs off the window");
+    w.wait_for_fit();
+    // Another model arrives while the dialog is open (as the control channel can load one).
     w.app.load_demo();
-    w.wait_for_model();
+    w.click("Import");
     assert_eq!(w.app.surface().unwrap().settings.name, "SeaCraft 12");
     assert!(
         w.app.status().contains("not installed"),
@@ -216,5 +231,58 @@ fn the_offsets_views_copy_imports() {
         w.app.status().contains("Hull fitted to"),
         "{}",
         w.app.status()
+    );
+}
+
+/// The container ship's table: the bulb's tip at the forward end station is a problem the dialog
+/// lists, ticked to leave out; imported, the log names it. Unticked, the fit refuses the table and
+/// *Import* waits.
+#[test]
+fn a_problem_is_left_out_unless_unticked() {
+    use seacraft_core::examples::{build, Example};
+    use seacraft_core::hydro::Hull;
+    use seacraft_core::offsets;
+    let (src, _) = build(Example::Container230m).unwrap();
+    let hull = Hull::new(
+        &src,
+        seacraft_core::offsets_fit::FitOptions::default().subdivision,
+    );
+    let wls = offsets::default_waterlines(&hull, 6);
+    let bts = offsets::default_buttocks(&hull, 4);
+    let table = offsets::table_of_offsets(&hull, 21, &wls, &bts);
+    let ends = offsets::end_stations(&hull, &wls, &bts);
+    let path = scratch("container.csv");
+    std::fs::write(&path, offsets::csv_wide(&table, &ends)).unwrap();
+    let mut w = Window::new(App::headless_empty());
+    w.import(&path);
+    let problems = w.app.import_dialog().unwrap().problems().unwrap().len();
+    assert_eq!(problems, 1);
+
+    w.app.import_dialog_mut().unwrap().leave[0] = false;
+    w.wait_for_fit();
+    let d = w.app.import_dialog().unwrap();
+    assert!(
+        matches!(d.current(), Some(Err(_))),
+        "unticked, the fit refuses"
+    );
+    w.click("Import");
+    assert!(w.app.surface().is_none(), "nothing to import");
+
+    w.app.import_dialog_mut().unwrap().leave[0] = true;
+    w.app.import_dialog_mut().unwrap().draft = "10.8".into();
+    w.wait_for_model();
+    let log = w
+        .app
+        .messages()
+        .entries()
+        .map(|m| m.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(log.contains("Left out the reading"), "{log}");
+    let s = w.app.surface().expect("imported");
+    assert!(
+        s.settings.draft > 10.8,
+        "the drawing's draft, converted: {}",
+        s.settings.draft
     );
 }

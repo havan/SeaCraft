@@ -1300,6 +1300,15 @@ fn import_offsets(
         Some(other) => return Err(format!("`mode` must be \"loop\" or \"cc\", not `{other}`")),
     };
     let draft = number(p, "draft")?;
+    if draft.is_some_and(|d| d <= 0.0) {
+        return Err("`draft` must be a positive length in metres".into());
+    }
+    // Leave out what the fit refuses, as the window's dialog does by default.
+    let (table, left_out) = match p.get("leave_out_problems") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => (table, Vec::new()),
+        Some(Value::Bool(true)) => seacraft_core::offsets_fit::resolve(&table, &opts)?,
+        Some(_) => return Err("`leave_out_problems` must be true or false".into()),
+    };
     let (source, name) = match path {
         Some(path) => (
             path.trim().to_string(),
@@ -1309,7 +1318,15 @@ fn import_offsets(
         ),
         None => ("model.import_offsets".to_string(), None),
     };
-    app.start_import_job(table, opts, source, name, draft, Some(reply.clone()))?;
+    app.start_import_job(
+        table,
+        opts,
+        source,
+        name,
+        draft,
+        left_out,
+        Some(reply.clone()),
+    )?;
     Ok(None)
 }
 
@@ -3804,6 +3821,85 @@ mod tests {
         assert_eq!(r["ok"], false, "{r}");
         assert!(r["error"].as_str().unwrap_or("").contains("changed"), "{r}");
         assert_eq!(app.control_point_count(), points);
+    }
+
+    /// A fit overtaken by another model is dropped at once, not when it would have finished: a
+    /// new import is taken straight away, and the replies are English in a Turkish window.
+    #[test]
+    fn model_import_offsets_overtaken_frees_the_import_at_once() {
+        let (mut app, ctx) = demo();
+        app.set_locale(seacraft_core::i18n::Locale::Tr);
+        let (tx, rx) = mpsc::channel();
+        let req = ControlRequest::new("model.import_offsets", json!({ "csv": BOX_TABLE }), tx);
+        assert!(handle(&mut app, &ctx, &req).is_none());
+        app.load_demo();
+        // One frame drops the stale fit and answers.
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
+        out.textures_delta.clear();
+        let r = rx.try_recv().expect("answered on the next frame");
+        assert!(r["error"].as_str().unwrap_or("").contains("changed"), "{r}");
+        assert!(!app.import_running());
+        let (tx, _rx) = mpsc::channel();
+        let req = ControlRequest::new("model.import_offsets", json!({ "csv": BOX_TABLE }), tx);
+        assert!(
+            handle(&mut app, &ctx, &req).is_none(),
+            "a new import is taken"
+        );
+    }
+
+    /// A project edited while the fit runs (a loading condition added) makes the fit stale too:
+    /// installing it would replace the edit.
+    #[test]
+    fn model_import_offsets_overtaken_by_a_project_edit_replaces_nothing() {
+        let (mut app, ctx) = demo();
+        let (tx, rx) = mpsc::channel();
+        let req = ControlRequest::new("model.import_offsets", json!({ "csv": BOX_TABLE }), tx);
+        assert!(handle(&mut app, &ctx, &req).is_none());
+        let mut project = app.project().clone();
+        project.requirements = Some(seacraft_core::project::Requirements::default());
+        app.set_project(project);
+        let points = app.control_point_count();
+        let r = frames_until_reply(&mut app, &ctx, &rx);
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(app.control_point_count(), points);
+    }
+
+    /// `leave_out_problems` leaves out what the fit refuses and lists it in the reply; without
+    /// it the reply is the refusal.
+    #[test]
+    fn model_import_offsets_leaves_out_problems() {
+        let slip = "station_x,keel,sheer,sheer_hb,wl:0.25,wl:0.5,wl:0.75
+0,0,1,0.5,0.4,0.48,0.5
+1,0,1,0.5,0.4,0.1,0.5
+2,0,1,0.5,0.4,0.48,0.5
+3,0,1,0.5,0.4,0.48,0.5
+";
+        let (mut app, ctx) = demo();
+        for (leave, ok) in [(false, false), (true, true)] {
+            let (tx, rx) = mpsc::channel();
+            let req = ControlRequest::new(
+                "model.import_offsets",
+                json!({ "csv": slip, "rows": 8, "leave_out_problems": leave }),
+                tx,
+            );
+            assert!(handle(&mut app, &ctx, &req).is_none());
+            let r = frames_until_reply(&mut app, &ctx, &rx);
+            assert_eq!(r["ok"], ok, "{r}");
+            if ok {
+                assert_eq!(
+                    r["result"]["left_out"][0]["leave_out"]["kind"],
+                    json!("reading"),
+                    "{r}"
+                );
+            }
+        }
+        let r = call(
+            &mut app,
+            &ctx,
+            "model.import_offsets",
+            json!({ "csv": slip, "leave_out_problems": "yes" }),
+        );
+        assert_eq!(r["ok"], false, "{r}");
     }
 
     /// A builder request is answered by a worker: the window answers other requests

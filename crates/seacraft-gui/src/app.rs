@@ -592,6 +592,11 @@ struct ImportJob {
     draft: Option<f64>,
     /// A control request's reply, sent when the fit is installed or dropped.
     reply: Option<std::sync::mpsc::Sender<serde_json::Value>>,
+    /// What was left out of the table before the fit.
+    left_out: Vec<seacraft_core::offsets_fit::FitIssue>,
+    /// The model's and the project's revisions when the fit started: either moving on makes the
+    /// fit stale (installing it would replace edits made meanwhile).
+    stamp: (u64, u64),
     job: Job<ImportedOffsets>,
 }
 
@@ -599,7 +604,6 @@ struct ImportJob {
 struct ImportedOffsets {
     surface: Surface,
     report: seacraft_core::offsets_fit::FitReport,
-    stations: usize,
 }
 
 /// Which file dialog is open.
@@ -1227,6 +1231,8 @@ pub struct App {
     report_job: Option<(PathBuf, Job<()>)>,
     /// File > New > From a table of offsets: the table's path and the fit running off the window.
     import_job: Option<ImportJob>,
+    /// File > New > From a table of offsets…, once the file is read: its dialog.
+    import_dialog: Option<crate::import_dialog::ImportDialogState>,
     /// A wave-pattern image being encoded and written.
     wave_image_job: Option<(PathBuf, Job<()>)>,
     /// The File > Builder templates window is open.
@@ -1636,6 +1642,7 @@ impl App {
             start_rects: None,
             report_job: None,
             import_job: None,
+            import_dialog: None,
             wave_image_job: None,
             show_templates: false,
             templates_params: crate::commands::TemplatesParams::default(),
@@ -2598,6 +2605,7 @@ impl App {
         self.new_design_window(ui);
         self.model_windows(ui);
         self.project_settings_window(ui);
+        self.import_dialog_window(ui);
         self.dialog_window(ui);
         self.report_options_window(ui);
         self.templates_window(ui);
@@ -3262,7 +3270,7 @@ impl App {
         let (action, rects) = egui::CentralPanel::default()
             .show(ui, |ui| {
                 self.central_rect = ui.available_rect_before_wrap();
-                crate::new_design::start_card(ui, &recent, tr)
+                crate::new_design::start_card(ui, &recent, self.import_job.is_some(), tr)
             })
             .inner;
         self.start_rects = Some(rects);
@@ -7381,19 +7389,121 @@ impl App {
                 return Err(msg);
             }
         };
-        let opts = seacraft_core::offsets_fit::FitOptions {
-            subdivision: seacraft_core::SubdivisionOptions {
-                level: self.subdivision_level(),
-                mode: self.subdivision_mode(),
-            },
-            ..Default::default()
+        let subdivision = seacraft_core::SubdivisionOptions {
+            level: self.subdivision_level(),
+            mode: self.subdivision_mode(),
         };
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-        self.start_import_job(table, opts, path.display().to_string(), name, None, None)
+        self.import_dialog = Some(crate::import_dialog::ImportDialogState::new(
+            path.display().to_string(),
+            name,
+            table,
+            subdivision,
+            self.revision,
+        ));
+        Ok(())
+    }
+
+    /// The import dialog, once a table is read; *Import* installs its fit.
+    fn import_dialog_window(&mut self, ui: &mut egui::Ui) {
+        use crate::import_dialog::ImportDialogAction;
+        use seacraft_core::i18n::Key;
+        let tr = self.tr();
+        let Some(state) = self.import_dialog.as_mut() else {
+            return;
+        };
+        match crate::import_dialog::import_dialog(ui.ctx(), state, tr) {
+            ImportDialogAction::None => {}
+            ImportDialogAction::Cancel => self.import_dialog = None,
+            ImportDialogAction::Import(r) => {
+                let opened_at = state.opened_at;
+                self.import_dialog = None;
+                let r = *r;
+                if self.revision != opened_at {
+                    // Another model arrived while the dialog was open (the control channel):
+                    // it is not replaced without asking again.
+                    self.log(
+                        Level::Warning,
+                        tr.fmt(Key::LogImportOffsetsStale, &[("path", &r.source)]),
+                    );
+                    return;
+                }
+                self.finish_import(r.surface, r.report, r.name, r.draft, &r.left_out, tr);
+            }
+        }
+    }
+
+    /// The import dialog, while it is open (test hook).
+    pub fn import_dialog(&self) -> Option<&crate::import_dialog::ImportDialogState> {
+        self.import_dialog.as_ref()
+    }
+
+    /// The import dialog's state, to set its fields as a user would (test hook).
+    pub fn import_dialog_mut(&mut self) -> Option<&mut crate::import_dialog::ImportDialogState> {
+        self.import_dialog.as_mut()
+    }
+
+    /// Install a fitted hull as the model: its name, the drawing's draft converted to SeaCraft's
+    /// datum, and the log lines naming what was left out, the fit's warnings and how close it is.
+    fn finish_import(
+        &mut self,
+        mut surface: Surface,
+        report: seacraft_core::offsets_fit::FitReport,
+        name: Option<String>,
+        draft: Option<f64>,
+        left_out: &[seacraft_core::offsets_fit::FitIssue],
+        tr: seacraft_core::i18n::Tr,
+    ) -> crate::commands::ImportResult {
+        use seacraft_core::i18n::Key;
+        if let Some(name) = name {
+            surface.settings.name = name;
+        }
+        if let Some(d) = draft {
+            surface.settings.draft = report.draft_from_table(d);
+        }
+        let stations = report.stations.len();
+        let result = crate::commands::install_imported(self, surface, report);
+        for issue in left_out {
+            self.log(
+                Level::Warning,
+                tr.fmt(
+                    Key::LogImportOffsetsLeftOut,
+                    &[
+                        ("what", &issue.leave_out.describe(tr)),
+                        ("why", &issue.message),
+                    ],
+                ),
+            );
+        }
+        for w in &result.report.warnings {
+            self.log(Level::Warning, w.message(tr));
+        }
+        // Without a draft from the import, the one set later is read off the drawing: the
+        // status ends on the correction it needs (FitReport::keel_below_table_m).
+        let below = result.report.keel_below_table_m;
+        let key = match draft {
+            Some(_) => Key::StatusImportedOffsets,
+            None if below > 1e-3 => Key::StatusImportedOffsetsDatum,
+            None => Key::StatusImportedOffsetsNoDraft,
+        };
+        self.log(
+            Level::Info,
+            tr.fmt(
+                key,
+                &[
+                    ("stations", &stations.to_string()),
+                    ("worst", &format!("{:.2}", result.report.worst_m * 1000.0)),
+                    ("mean", &format!("{:.2}", result.report.mean_m * 1000.0)),
+                    ("mm", &format!("{:.1}", below * 1000.0)),
+                ],
+            ),
+        );
+        result
     }
 
     /// Start fitting `table` off the window thread; [`Self::poll_import`] installs the result. One
     /// fit at a time: a second is refused while one runs.
+    #[allow(clippy::too_many_arguments)]
     pub fn start_import_job(
         &mut self,
         table: seacraft_core::offsets_import::OffsetsTable,
@@ -7401,28 +7511,28 @@ impl App {
         source: String,
         name: Option<String>,
         draft: Option<f64>,
+        left_out: Vec<seacraft_core::offsets_fit::FitIssue>,
         reply: Option<std::sync::mpsc::Sender<serde_json::Value>>,
     ) -> Result<(), String> {
         use seacraft_core::i18n::Key;
         let tr = self.tr();
         if self.import_job.is_some() {
-            return Err(tr.s(Key::LogImportOffsetsBusy).to_owned());
+            // The control channel's error, in English as its replies are.
+            let en = seacraft_core::i18n::Tr::new(seacraft_core::i18n::Locale::En);
+            return Err(en.s(Key::LogImportOffsetsBusy).to_owned());
         }
         self.set_status(tr.fmt(Key::StatusImportFitting, &[("path", &source)]));
-        let stations = table.stations.len();
         let job = Job::spawn(self.revision, move || {
             let (surface, report) = seacraft_core::offsets_fit::fit(&table, &opts)?;
-            Ok(ImportedOffsets {
-                surface,
-                report,
-                stations,
-            })
+            Ok(ImportedOffsets { surface, report })
         });
         self.import_job = Some(ImportJob {
             source,
             name,
             draft,
             reply,
+            left_out,
+            stamp: (self.revision, self.project_rev),
             job,
         });
         Ok(())
@@ -7446,72 +7556,61 @@ impl App {
         };
         use seacraft_core::i18n::Key;
         let tr = self.tr();
-        let stale = running.job.revision() != self.revision;
-        let outcome = match running.job.poll() {
-            crate::jobs::Poll::Running => {
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                return;
+        // Replies to the control channel are English, whatever the window's language.
+        let en = seacraft_core::i18n::Tr::new(seacraft_core::i18n::Locale::En);
+        // A fit overtaken by another model or project is dropped at once: its result could only
+        // replace edits made meanwhile, and a running stale fit would hold the next import.
+        let stale = running.stamp != (self.revision, self.project_rev);
+        let outcome = if stale {
+            None
+        } else {
+            match running.job.poll() {
+                crate::jobs::Poll::Running => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    return;
+                }
+                crate::jobs::Poll::Failed(e) => Some(Err(e)),
+                crate::jobs::Poll::Done(done) => Some(Ok(done)),
             }
-            crate::jobs::Poll::Failed(e) => Err(e),
-            crate::jobs::Poll::Done(done) => Ok(done),
         };
         let ImportJob {
             source,
             name,
             draft,
             reply,
+            left_out,
             ..
         } = self.import_job.take().expect("a running import");
         let answer = match outcome {
-            Err(e) => {
-                let msg = tr.fmt(
+            None => {
+                self.log(
+                    Level::Warning,
+                    tr.fmt(Key::LogImportOffsetsStale, &[("path", &source)]),
+                );
+                let msg = en.fmt(Key::LogImportOffsetsStale, &[("path", &source)]);
+                serde_json::json!({ "ok": false, "error": msg })
+            }
+            Some(Err(e)) => {
+                self.log(
+                    Level::Error,
+                    tr.fmt(
+                        Key::LogImportOffsetsFailed,
+                        &[("path", &source), ("error", &e)],
+                    ),
+                );
+                let msg = en.fmt(
                     Key::LogImportOffsetsFailed,
                     &[("path", &source), ("error", &e)],
                 );
-                self.log(Level::Error, msg.clone());
                 serde_json::json!({ "ok": false, "error": msg })
             }
-            Ok(_) if stale => {
-                let msg = tr.fmt(Key::LogImportOffsetsStale, &[("path", &source)]);
-                self.log(Level::Warning, msg.clone());
-                serde_json::json!({ "ok": false, "error": msg })
-            }
-            Ok(ImportedOffsets {
-                mut surface,
-                report,
-                stations,
-            }) => {
-                if let Some(name) = name {
-                    surface.settings.name = name;
-                }
-                if let Some(d) = draft {
-                    surface.settings.draft = report.draft_from_table(d);
-                }
-                let result = crate::commands::install_imported(self, surface, report);
-                for w in &result.report.warnings {
-                    self.log(Level::Warning, w.message(tr));
-                }
-                // Without a draft from the import, the one set later is read off the drawing:
-                // the status ends on the correction it needs (FitReport::keel_below_table_m).
-                let below = result.report.keel_below_table_m;
-                let key = if draft.is_none() && below > 1e-3 {
-                    Key::StatusImportedOffsetsDatum
-                } else {
-                    Key::StatusImportedOffsets
-                };
-                self.log(
-                    Level::Info,
-                    tr.fmt(
-                        key,
-                        &[
-                            ("stations", &stations.to_string()),
-                            ("worst", &format!("{:.2}", result.report.worst_m * 1000.0)),
-                            ("mean", &format!("{:.2}", result.report.mean_m * 1000.0)),
-                            ("mm", &format!("{:.1}", below * 1000.0)),
-                        ],
-                    ),
-                );
-                serde_json::json!({ "ok": true, "result": result })
+            Some(Ok(ImportedOffsets {
+                surface, report, ..
+            })) => {
+                let result = self.finish_import(surface, report, name, draft, &left_out, tr);
+                let mut v = serde_json::to_value(&result).unwrap_or_default();
+                v["left_out"] = serde_json::to_value(&left_out).unwrap_or_default();
+                serde_json::json!({ "ok": true, "result": v })
             }
         };
         if let Some(reply) = reply {

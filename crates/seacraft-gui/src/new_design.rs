@@ -110,6 +110,7 @@ impl Default for StartRects {
 pub fn start_card(
     ui: &mut egui::Ui,
     recent: &[crate::recent::RecentEntry],
+    import_busy: bool,
     tr: seacraft_core::i18n::Tr,
 ) -> (StartAction, StartRects) {
     use seacraft_core::i18n::Key;
@@ -172,7 +173,10 @@ pub fn start_card(
                         action = StartAction::Example;
                     }
                 }
-                let r = button(ui, tr.s(Key::StartOffsets), None)
+                // One import at a time: not while the control channel's is fitting.
+                let r = ui
+                    .add_enabled_ui(!import_busy, |ui| button(ui, tr.s(Key::StartOffsets), None))
+                    .inner
                     .on_hover_text(tr.s(Key::MenuFileNewOffsetsTip));
                 rects.offsets = r.rect;
                 if r.clicked() {
@@ -1372,7 +1376,11 @@ fn draw_outlines(
 }
 
 /// A uniform-scale map from model `(u, v)` (v up) into `rect`, centred.
-fn fit(rect: egui::Rect, min: (f64, f64), max: (f64, f64)) -> impl Fn(f64, f64) -> egui::Pos2 {
+pub(crate) fn fit(
+    rect: egui::Rect,
+    min: (f64, f64),
+    max: (f64, f64),
+) -> impl Fn(f64, f64) -> egui::Pos2 {
     let w = (max.0 - min.0).max(1e-6);
     let h = (max.1 - min.1).max(1e-6);
     let scale = (rect.width() as f64 / w).min(rect.height() as f64 / h);

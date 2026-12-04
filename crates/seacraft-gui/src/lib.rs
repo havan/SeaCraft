@@ -25,6 +25,7 @@ pub mod floodable_view;
 pub mod gpu_hull;
 pub mod heel_view;
 pub mod history;
+pub mod import_dialog;
 pub mod jobs;
 pub mod messages;
 pub mod model_menu;
