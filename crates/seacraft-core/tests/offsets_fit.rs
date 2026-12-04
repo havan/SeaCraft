@@ -482,6 +482,72 @@ fn a_station_without_its_section_is_refused() {
     }
 }
 
+/// A table of keels and sheers alone, with no waterline, buttock or chine anywhere, is refused:
+/// every section would be invented.
+#[test]
+fn a_table_without_readings_is_refused() {
+    let mut table = wigley_table(&steps(0.0, L, 1.0), &[], false);
+    table
+        .stations
+        .iter_mut()
+        .for_each(|s| s.half_breadths.clear());
+    let Err(e) = fit(&table, &FitOptions::default()) else {
+        panic!("fitted from keels and sheers alone");
+    };
+    assert!(e.contains("no waterlines, buttocks or chines"), "{e}");
+}
+
+/// A pointed end with its sheer half-breadth left blank, as a printed table leaves the stem's: its
+/// section is the stem line from keel to sheer, not a point at the keel.
+#[test]
+fn a_pointed_end_without_its_sheer_half_breadth_keeps_its_height() {
+    let mut table = wigley_table(&steps(0.0, L, 1.0), &steps(0.125, D, 0.125), false);
+    for st in [0, table.stations.len() - 1] {
+        table.stations[st].sheer_half_breadth = None;
+        table.stations[st].half_breadths.clear();
+    }
+    let (s, _) = fit(&table, &FitOptions::default()).unwrap();
+    for end in [0.0, L] {
+        let top = s
+            .points
+            .iter()
+            .filter(|p| (p.p.x - end).abs() < 1e-9)
+            .map(|p| p.p.z)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (top - D).abs() < 0.01,
+            "x = {end}: the end reaches z = {top}"
+        );
+    }
+}
+
+/// A box section whose bottom corner is the widest reading (sides rounded 1 mm inside it), with a
+/// bottom buttock 1 mm up: read round in order, not folded back or refused.
+#[test]
+fn a_box_widest_at_its_bottom_corner_is_read_in_order() {
+    for bt in [0.30, 0.20] {
+        let st = |x: f64| StationOffsets {
+            x,
+            keel_z: 0.0,
+            sheer_z: 1.0,
+            sheer_half_breadth: Some(0.499),
+            half_breadths: vec![(0.25, 0.499), (0.5, 0.499), (0.75, 0.499)],
+            buttocks: vec![(bt, 0.001), (0.5, 0.0)],
+            chines: vec![],
+        };
+        let table = OffsetsTable {
+            stations: vec![st(0.0), st(1.0), st(2.0)],
+            stem: vec![],
+            stern: vec![],
+        };
+        let (s, r) =
+            fit(&table, &FitOptions::default()).unwrap_or_else(|e| panic!("buttock {bt}: {e}"));
+        // Folded back, the bottom buttock pulls the hull 23 mm off the readings (0.30), or the
+        // table is refused as a cell jutting out (0.20).
+        assert!(r.worst_m < 0.003, "buttock {bt}: worst {}", r.worst_m);
+    }
+}
+
 /// A station in an overhang, whose section lies above the table's top waterline and inside its
 /// first buttock (the yacht example's bow, x = 9.55), gives nothing between its keel and sheer
 /// because there is nothing the table could read there: it is fitted from its keel and sheer, with

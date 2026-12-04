@@ -26,7 +26,8 @@
 //!   that end's profile: the `x` under each `wl:` column at that waterline, and under `keel` and
 //!   `sheer` the `x` at the keel and sheer heights of the station nearest that end. Every length,
 //!   headers included, is in the file's unit; `ft-in-8` cells are written `F-I-E` (feet, inches,
-//!   eighths) as printed American tables are, and a plain number in that unit is feet.
+//!   eighths, with a trailing `+` for a sixteenth more) as printed American tables are, and a plain
+//!   number in that unit is feet.
 //!
 //! Every station must give a keel and a sheer height. A table with chines must give every chine
 //! at every station: chines that end partway along the hull are not supported yet.
@@ -99,7 +100,9 @@ fn content_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.lines().enumerate().filter_map(|(i, l)| {
         // A spreadsheet's "CSV UTF-8" starts with a byte-order mark.
         let l = l.trim_start_matches('\u{feff}').trim();
-        (!l.is_empty() && !l.starts_with('#')).then_some((i + 1, l))
+        // A row of empty cells is a spreadsheet's blank line.
+        let blank = l.chars().all(|c| c == ',' || c.is_whitespace());
+        (!blank && !l.starts_with('#')).then_some((i + 1, l))
     })
 }
 
@@ -267,7 +270,7 @@ fn parse_long(text: &str) -> Result<OffsetsTable, String> {
             _ => {}
         }
         let x = number(c[1], n, "station_x")?;
-        let i = match partials.iter().position(|(px, _)| *px == x) {
+        let i = match partials.iter().position(|(px, _)| (px - x).abs() < 1e-9) {
             Some(i) => i,
             None => {
                 partials.push((x, Partial::default()));
@@ -342,8 +345,13 @@ impl Unit {
                     return Err(format!("line {line}: `{cell}` is not feet-inches-eighths"));
                 }
                 let mut v = [0.0; 3];
-                for (slot, p) in v.iter_mut().zip(&parts) {
-                    *slot = number(p, line, "length")?;
+                for (k, (slot, p)) in v.iter_mut().zip(&parts).enumerate() {
+                    // `5+` in the eighths is five eighths and a sixteenth.
+                    let (p, plus) = match p.strip_suffix('+') {
+                        Some(rest) if k == 2 => (rest, 0.5),
+                        _ => (*p, 0.0),
+                    };
+                    *slot = number(p, line, "length")? + plus;
                 }
                 if parts.len() == 1 {
                     return Ok(sign * v[0] * 0.3048);
@@ -610,6 +618,35 @@ station_x,keel,sheer,sheer_hb,wl:0.25,wl:0.5,bt:0.125
         assert!(close(z, 0.3048));
         assert!(close(y, (3.0 * 12.0 + 4.0 + 5.0 / 8.0) * 0.0254));
         assert!(close(t.stations[0].x, 0.3048) && close(t.stations[0].sheer_z, 4.0 * 0.3048));
+    }
+
+    /// Printed American tables, and SeaCraft's own imperial PDF, add `+` for one sixteenth more.
+    #[test]
+    fn ft_in_8_plus_is_a_sixteenth_more() {
+        let t = parse("units,ft-in-8\nstation_x,keel,sheer,wl:1-0-0\n1,0,4,3-4-5+\n2,0,4,3-4-5\n")
+            .unwrap();
+        let y = t.stations[0].half_breadths[0].1;
+        assert!(close(y, (3.0 * 12.0 + 4.0 + 5.5 / 8.0) * 0.0254), "{y}");
+        assert!(
+            parse("units,ft-in-8\nstation_x,keel,sheer,wl:1-0-0\n1,0,4,3-4+\n2,0,4,3-4-5\n")
+                .is_err()
+        );
+    }
+
+    /// A spreadsheet ends a table with rows of empty cells; a long table may write one station's
+    /// `x` two ways.
+    #[test]
+    fn blank_rows_and_near_equal_stations_are_read() {
+        let t = parse("station_x,keel,sheer,wl:0.5\n1,0,1,0.4\n2,0,1,0.4\n,,,\n,,,\n").unwrap();
+        assert_eq!(t.stations.len(), 2);
+        let long = format!("{LONG}half_breadth,1.0000000000001,0.75,0.4\n");
+        let t = parse(&long).unwrap();
+        assert_eq!(
+            t.stations.len(),
+            2,
+            "{:?}",
+            t.stations.iter().map(|s| s.x).collect::<Vec<_>>()
+        );
     }
 
     #[test]

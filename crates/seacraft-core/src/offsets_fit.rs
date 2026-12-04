@@ -256,6 +256,12 @@ pub fn fit(table: &OffsetsTable, opts: &FitOptions) -> Result<(Surface, FitRepor
             .flat_map(|s| s.buttocks.iter().map(|r| r.0))
             .collect(),
     };
+    if lines.waterlines.is_empty() && lines.buttocks.is_empty() && chines == 0 {
+        return Err(
+            "the table gives no waterlines, buttocks or chines, only keels and sheers: every section would be invented"
+                .into(),
+        );
+    }
     let mut disagreements = Vec::new();
     let mut pieces: Vec<Vec<Vec<Yz>>> = Vec::with_capacity(n);
     for (i, st) in table.stations.iter().enumerate() {
@@ -447,8 +453,12 @@ fn section_pieces(
     pts.extend(st.half_breadths.iter().map(|&(z, y)| ((y, z), None)));
     pts.extend(st.buttocks.iter().map(|&p| (p, None)));
     pts.extend(st.chines.iter().enumerate().map(|(k, &p)| (p, Some(k))));
-    if let Some(y) = st.sheer_half_breadth {
-        pts.push(((y, st.sheer_z), None));
+    // A pointed end's sheer is on the centreline whether or not the table gives its half-breadth
+    // (a printed table often leaves the stem's blank).
+    match st.sheer_half_breadth {
+        Some(y) => pts.push(((y, st.sheer_z), None)),
+        None if on_centreline => pts.push(((0.0, st.sheer_z), None)),
+        None => {}
     }
     if pts
         .iter()
@@ -471,7 +481,10 @@ fn section_pieces(
             pts.iter()
                 .map(|(p, _)| *p)
                 .fold((0.0, st.keel_z), |w, p| if p.0 > w.0 { p } else { w });
-        let angle = |p: &Yz| p.0.atan2(wide.1 - p.1);
+        // Seen from the keel line itself (a box whose bottom corner is widest), readings on the
+        // bottom a hair above it would sort after the corner: look from a tenth of the depth up.
+        let eye = wide.1.max(st.keel_z + 0.1 * (st.sheer_z - st.keel_z));
+        let angle = |p: &Yz| p.0.atan2(eye - p.1);
         pts.sort_by(|a, b| {
             angle(&a.0)
                 .total_cmp(&angle(&b.0))
