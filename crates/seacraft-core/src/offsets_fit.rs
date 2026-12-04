@@ -170,6 +170,27 @@ pub enum LeaveOut {
     Reading { x: f64, y: f64, z: f64 },
 }
 
+impl LeaveOut {
+    /// What is left out, in the user's language: `station x = 4.000`, or the reading and its
+    /// station.
+    pub fn describe(&self, tr: crate::i18n::Tr) -> String {
+        use crate::i18n::Key;
+        match *self {
+            LeaveOut::Station { x } => {
+                tr.fmt(Key::FitLeaveOutStation, &[("x", &format!("{x:.3}"))])
+            }
+            LeaveOut::Reading { x, y, z } => tr.fmt(
+                Key::FitLeaveOutReading,
+                &[
+                    ("x", &format!("{x:.3}")),
+                    ("y", &format!("{y:.3}")),
+                    ("z", &format!("{z:.3}")),
+                ],
+            ),
+        }
+    }
+}
+
 /// A station the fit refuses, why, and what leaving out gets past it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FitIssue {

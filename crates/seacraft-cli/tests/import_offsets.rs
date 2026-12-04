@@ -117,3 +117,49 @@ fn import_offsets_bad_file_names_the_line() {
     );
     assert!(!dir.join("hull.fef").exists());
 }
+
+/// A table with a slip (a waterline typed far inside the hull) is refused, and the refusal names
+/// `--leave-out-problems`; with it, the slip is left out, listed, and the hull is written.
+#[test]
+fn leave_out_problems_gets_past_a_slip() {
+    let dir = workdir("leave-out");
+    std::fs::write(
+        dir.join("slip.csv"),
+        "station_x,keel,sheer,sheer_hb,wl:0.25,wl:0.5,wl:0.75\n\
+         0,0,1,0.5,0.4,0.48,0.5\n1,0,1,0.5,0.4,0.1,0.5\n2,0,1,0.5,0.4,0.48,0.5\n3,0,1,0.5,0.4,0.48,0.5\n",
+    )
+    .unwrap();
+    let out = run(&dir, &["import-offsets", "slip.csv", "-o", "slip.fef"]);
+    assert!(!out.status.success());
+    let err = text(&out.stderr);
+    assert!(err.contains("--leave-out-problems"), "{err}");
+    let out = run(
+        &dir,
+        &[
+            "import-offsets",
+            "slip.csv",
+            "-o",
+            "slip.fef",
+            "--leave-out-problems",
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let all = text(&out.stdout) + &text(&out.stderr);
+    assert!(
+        all.contains("left out") && all.contains("x = 1.000"),
+        "{all}"
+    );
+    assert!(dir.join("slip.fef").exists());
+    // A draft must be a positive length.
+    let out = run(
+        &dir,
+        &[
+            "import-offsets",
+            "slip.csv",
+            "--draft",
+            "-1",
+            "--leave-out-problems",
+        ],
+    );
+    assert!(!out.status.success(), "a negative draft is refused");
+}

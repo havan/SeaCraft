@@ -274,6 +274,10 @@ struct ImportOffsetsArgs {
     /// converted to SeaCraft's datum, the lowest control point
     #[arg(long)]
     draft: Option<f64>,
+    /// Leave out what the fit refuses (a reading typed wrong, a station it cannot read, such as
+    /// one through a bulbous bow) and list it, instead of refusing the table
+    #[arg(long)]
+    leave_out_problems: bool,
     #[command(flatten)]
     subdiv: SubdivArgsCli,
     /// Emit the fit report as JSON
@@ -1988,7 +1992,47 @@ fn cmd_import_offsets(a: ImportOffsetsArgs, tr: Tr) -> Result<()> {
         },
         ..offsets_fit::FitOptions::default()
     };
-    let (mut surface, report) = offsets_fit::fit(&table, &opts).map_err(anyhow::Error::msg)?;
+    if let Some(d) = a.draft {
+        if !(d.is_finite() && d > 0.0) {
+            anyhow::bail!("{}", tr.s(Key::CliImportOffsetsBadDraft));
+        }
+    }
+    let (table, left_out) = if a.leave_out_problems {
+        offsets_fit::resolve(&table, &opts).map_err(anyhow::Error::msg)?
+    } else {
+        (table, Vec::new())
+    };
+    let (mut surface, report) = match offsets_fit::fit(&table, &opts) {
+        Ok(fitted) => fitted,
+        Err(e) => {
+            // Name the switch when leaving out would get past the refusal.
+            let found = offsets_fit::issues(&table, &opts)
+                .map(|f| f.len())
+                .unwrap_or(0);
+            if found > 0 {
+                anyhow::bail!(
+                    "{e}\n{}",
+                    tr.fmt(
+                        Key::CliImportOffsetsLeaveOutHint,
+                        &[("count", &found.to_string())]
+                    )
+                );
+            }
+            anyhow::bail!("{e}");
+        }
+    };
+    for issue in &left_out {
+        eprintln!(
+            "{}",
+            tr.fmt(
+                Key::CliImportOffsetsLeftOut,
+                &[
+                    ("what", &issue.leave_out.describe(tr)),
+                    ("why", &issue.message)
+                ]
+            )
+        );
+    }
     if let Some(draft) = a.draft {
         surface.settings.draft = report.draft_from_table(draft);
     }
@@ -1999,6 +2043,7 @@ fn cmd_import_offsets(a: ImportOffsetsArgs, tr: Tr) -> Result<()> {
     if a.json {
         let mut v = serde_json::to_value(&report)?;
         v["output"] = serde_json::Value::String(path.clone());
+        v["left_out"] = serde_json::to_value(&left_out)?;
         println!("{}", serde_json::to_string_pretty(&v)?);
         eprintln!("{}", tr.fmt(Key::CliCommonWrote, &[("path", &path)]));
         return Ok(());
