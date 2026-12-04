@@ -41,6 +41,8 @@ pub struct OffsetStation {
     pub deck_z: f64,
     /// Largest half-breadth on this station, metres.
     pub half_beam: f64,
+    /// Half-breadth at the sheer: the widest point within 1 mm of [`Self::deck_z`].
+    pub sheer_half_breadth: f64,
     /// Half-breadths at [`TableOfOffsets::waterlines_m`], in order.
     pub waterline_half_breadths: Vec<Option<f64>>,
     /// Lowest hull height (model `z`) at [`TableOfOffsets::buttocks_m`], in
@@ -165,8 +167,18 @@ pub fn table_of_offsets(
     buttocks_m: &[f64],
 ) -> TableOfOffsets {
     let xs = crate::curves::station_xs(hull, stations);
+    table_at(hull, &xs, waterlines_m, buttocks_m)
+}
+
+/// The table at the stations `xs` (model `x`), in the order given.
+pub fn table_at(
+    hull: &Hull,
+    xs: &[f64],
+    waterlines_m: &[f64],
+    buttocks_m: &[f64],
+) -> TableOfOffsets {
     let mut rows = Vec::with_capacity(xs.len());
-    for x in xs {
+    for &x in xs {
         let (_, polys) = station_polygons(hull, x);
         let keel_z = polys
             .iter()
@@ -201,6 +213,11 @@ pub fn table_of_offsets(
                 hull.keel
             },
             half_beam: half_beam.max(0.0),
+            sheer_half_breadth: polys
+                .iter()
+                .flat_map(|p| p.iter())
+                .filter(|v| v.z >= deck_z - 1e-3)
+                .fold(0.0_f64, |m, v| m.max(v.y)),
             waterline_half_breadths,
             buttock_heights,
         });
@@ -211,6 +228,46 @@ pub fn table_of_offsets(
         buttocks_m: buttocks_m.to_vec(),
         stations: rows,
     }
+}
+
+/// The two end stations, 1 mm inside the hull's ends (a plane lying in a transom face has no
+/// section), so a table read back keeps its transom.
+pub fn end_stations(hull: &Hull, waterlines_m: &[f64], buttocks_m: &[f64]) -> TableOfOffsets {
+    let xs = [hull.model_min.x + 1e-3, hull.model_max.x - 1e-3];
+    table_at(hull, &xs, waterlines_m, buttocks_m)
+}
+
+/// The tables as long CSV, `kind,station_x,ordinate,value`, which
+/// [`crate::offsets_import::parse`] reads back: a `baseline` row (the keel, the datum the waterline
+/// ordinates rise from), then per station, `ends` included and sorted by `x`, its `keel_height`,
+/// `sheer_height` and `sheer_half_breadth`, its `half_breadth` rows (ordinate: waterline height
+/// above the keel) and its `buttock_height` rows (ordinate: buttock offset, value: model `z`).
+/// A cell the station does not reach has no row.
+pub fn csv_long(table: &TableOfOffsets, ends: &TableOfOffsets) -> String {
+    let mut stations: Vec<&OffsetStation> = table.stations.iter().chain(&ends.stations).collect();
+    stations.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let mut text = String::from("kind,station_x,ordinate,value\n");
+    let _ = writeln!(text, "baseline,,,{:.6}", table.keel_z);
+    for st in stations {
+        let _ = writeln!(text, "keel_height,{:.4},,{:.6}", st.x, st.keel_z);
+        let _ = writeln!(text, "sheer_height,{:.4},,{:.6}", st.x, st.deck_z);
+        let _ = writeln!(
+            text,
+            "sheer_half_breadth,{:.4},,{:.6}",
+            st.x, st.sheer_half_breadth
+        );
+        for (wl, y) in table.waterlines_m.iter().zip(&st.waterline_half_breadths) {
+            if let Some(y) = y {
+                let _ = writeln!(text, "half_breadth,{:.4},{:.4},{:.6}", st.x, wl, y);
+            }
+        }
+        for (b, z) in table.buttocks_m.iter().zip(&st.buttock_heights) {
+            if let Some(z) = z {
+                let _ = writeln!(text, "buttock_height,{:.4},{:.4},{:.6}", st.x, b, z);
+            }
+        }
+    }
+    text
 }
 
 fn esc(s: &str) -> String {

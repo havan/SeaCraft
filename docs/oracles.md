@@ -2261,6 +2261,12 @@ $BWL = B$, $LWL = L$. The table is written by the test from the equation, never 
   flared sides and a raked stem profile. Measured worst reading 0.32 mm (asserted below 1 mm); the chine's 8 edges
   and the transom's 15 are the only creases between faces.
 
+- `demo_round_trip_through_csv`: the demo hull's table (24 stations, 12 waterlines, 6 buttocks, and the two end
+  stations 1 mm inside the hull) written by `offsets::csv_long`, read back and fitted. Measured: worst reading
+  3.15 mm from the fitted section (asserted below 6 mm), mean 0.41 mm, volume at the design draft 0.62 m
+  0.155 % below the demo's (asserted within 0.3 %). Frozen SeaCraft output: it catches a change in the export,
+  the reader or the fit, and proves nothing about either hull against a drawing.
+
 With the correction passes turned off (`max_passes = 0`) the volume is 1.09 % low and the first three tests fail;
 §44's example records the same inward pull (1.2 % low without its row scales).
 

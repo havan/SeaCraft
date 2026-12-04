@@ -227,3 +227,23 @@ fn offsets_json_stays_json_beside_written_files() {
         assert!(err.contains(&format!("wrote {file}")), "{err}");
     }
 }
+
+/// The offsets CSV carries what reading it back needs: keel and sheer heights per station, and a
+/// station 1 mm inside each end, so the demo's transom at x = 0 is in the table.
+#[test]
+fn offsets_csv_carries_keel_sheer_and_the_ends() {
+    let dir = workdir("offsets-csv-ends");
+    ok(&dir, &["offsets", "demo.fef", "--csv", "o.csv"]);
+    let csv = std::fs::read_to_string(dir.join("o.csv")).unwrap();
+    assert!(
+        csv.starts_with("kind,station_x,ordinate,value\nbaseline,"),
+        "{csv}"
+    );
+    let keel_xs: Vec<f64> = csv
+        .lines()
+        .filter(|l| l.starts_with("keel_height,"))
+        .map(|l| l.split(',').nth(1).unwrap().parse().unwrap())
+        .collect();
+    assert!(keel_xs.iter().any(|&x| x < 0.002), "{keel_xs:?}");
+    assert!(csv.contains("\nsheer_half_breadth,"), "{csv}");
+}

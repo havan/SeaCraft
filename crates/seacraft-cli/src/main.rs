@@ -2813,21 +2813,9 @@ fn cmd_offsets(a: OffsetsArgs, tr: Tr) -> Result<()> {
         written(tr.fmt(Key::CliCommonWrote, &[("path", &path_str)]));
     }
     if let Some(path) = &a.csv {
-        // Long format: one row per (station, waterline, buttock) reading would
-        // be three tables; keep it to two blocks with a type column.
-        let mut text = String::from("kind,station_x,ordinate,value\n");
-        for st in &table.stations {
-            for (i, wl) in table.waterlines_m.iter().enumerate() {
-                if let Some(y) = st.waterline_half_breadths[i] {
-                    text.push_str(&format!("half_breadth,{:.4},{:.4},{:.6}\n", st.x, wl, y));
-                }
-            }
-            for (i, b) in table.buttocks_m.iter().enumerate() {
-                if let Some(z) = st.buttock_heights[i] {
-                    text.push_str(&format!("buttock_height,{:.4},{:.4},{:.6}\n", st.x, b, z));
-                }
-            }
-        }
+        // Long format, with the keel, sheer and end stations `import-offsets` needs to read it back.
+        let ends = offsets::end_stations(&hull, &waterlines, &buttocks);
+        let text = offsets::csv_long(&table, &ends);
         seacraft_core::io::write_atomic(path, text)
             .with_context(|| format!("cannot write {}", path.display()))?;
         written(format!(
@@ -2836,7 +2824,7 @@ fn cmd_offsets(a: OffsetsArgs, tr: Tr) -> Result<()> {
                 Key::CliCommonWrote,
                 &[("path", &path.display().to_string())]
             ),
-            table.stations.len(),
+            table.stations.len() + ends.stations.len(),
             table.waterlines_m.len()
         ));
     }

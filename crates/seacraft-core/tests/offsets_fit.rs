@@ -291,3 +291,41 @@ fn flat_bottom_skiff_with_a_stem_profile() {
         "closed below the waterline"
     );
 }
+
+// ---- Round trip through `seacraft offsets --csv` (Task 3) ----
+
+/// The demo hull's offsets written as CSV and read back: the fitted hull passes within the
+/// tolerance of every reading, and floats at the design draft with the demo's displacement.
+/// Frozen SeaCraft output (`docs/oracles.md` §56), not an external oracle.
+#[test]
+fn demo_round_trip_through_csv() {
+    use seacraft_core::offsets;
+    let src = seacraft_core::demo::demo_hull(true);
+    let level = FitOptions::default().subdivision;
+    let hull = Hull::new(&src, level);
+    let wls = offsets::default_waterlines(&hull, 12);
+    let bts = offsets::default_buttocks(&hull, 6);
+    let table = offsets::table_of_offsets(&hull, 24, &wls, &bts);
+    let ends = offsets::end_stations(&hull, &wls, &bts);
+    let csv = offsets::csv_long(&table, &ends);
+    let parsed = seacraft_core::offsets_import::parse(&csv).unwrap();
+    assert_eq!(parsed.stations.len(), 26);
+    let (s, r) = fit(&parsed, &FitOptions::default()).unwrap();
+    let (want, got) = (measure(&src, 0.62), measure(&s, 0.62));
+    println!(
+        "demo round trip: worst {:.5} mean {:.5} passes {} V {:.4} vs {:.4} ({:+.3} %)",
+        r.worst_m,
+        r.mean_m,
+        r.passes,
+        got.volume_m3,
+        want.volume_m3,
+        100.0 * (got.volume_m3 - want.volume_m3) / want.volume_m3
+    );
+    assert!(r.worst_m < 0.006, "worst {}", r.worst_m);
+    assert!(
+        rel(got.volume_m3, want.volume_m3) < 0.003,
+        "volume {} vs {}",
+        got.volume_m3,
+        want.volume_m3
+    );
+}
