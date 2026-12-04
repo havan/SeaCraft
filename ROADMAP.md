@@ -174,9 +174,11 @@ source that survey named is a lead, not an oracle, until someone has read it (`d
 Starting a hull from a drawing or a printed table of offsets is what amateur builders ask for most. It also opens
 the published hulls in Possible later work, which need an example fitted to printed lines.
 
-- [ ] Import a table of offsets (CSV: half-breadths at stations and waterlines, with the sheer and keel profile) and
+- [x] Import a table of offsets (CSV: half-breadths at stations and waterlines, with the sheer and keel profile) and
   fit a control net to it. Offsets written by `seacraft offsets` and read back give the same numbers within a
-  stated tolerance.
+  stated tolerance. Landed with buttocks, full-length hard chines, stem and stern profiles and printed units, in the
+  window, the CLI, MCP and the control channel; the demo's offsets read back float within 0.3 % of its volume
+  (`docs/oracles.md` §56). Chines that end partway, raked transoms and appendages remain.
 - [ ] Background images in the Profile, Plan and Body views, each calibrated by two points of known position, with
   opacity, saved in the project.
 - [ ] The same on the command line, over the control channel and over MCP.

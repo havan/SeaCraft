@@ -68,6 +68,9 @@ crates/seacraft-core/
                             net primitives (mod.rs), shared acceptance checks (checks.rs),
                             one file per hull (runabout.rs, wigley.rs, ...)
   src/parametric.rs         parametric hull generator (displacement/planing/yacht) from principal dims
+  src/offsets_import.rs     table of offsets CSV reader: long layout (`seacraft offsets --csv`) and wide (printed)
+  src/offsets_fit.rs        fit a half-model net to a table of offsets: sections, chines, ends, corrected until the
+                            refined surface meets the readings; reports each reading's distance
   src/optimize.rs           Nelder–Mead + optimize_hull: reshape Cp/LCB/L-B for least R_T at a speed, displacement held
   src/seakeeping.rs         Lewis sections; 2D heave added mass/damping by Frank close-fit panels (B7a); STF strip-theory heave & pitch RAOs (B7b)
   src/project.rs            <model>.seacraft.json sidecar: loading conditions, compartments, damage cases, windage, report settings, the floodable length layout

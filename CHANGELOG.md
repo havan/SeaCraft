@@ -4,6 +4,22 @@ Versions follow [semantic versioning](https://semver.org/), with `0.x` meaning t
 
 ## Unreleased
 
+- A hull from a table of offsets. You can now start a hull from a printed table of offsets, or from one SeaCraft
+  wrote, in the desktop app (File ▸ New ▸ From a table of offsets…), on the command line
+  (`seacraft import-offsets table.csv -o hull.fef [--draft T]`), over MCP (`import_offsets`) and over the control
+  channel (`model.import_offsets`). The table is a CSV: the long layout `seacraft offsets --csv` now writes, which
+  carries the keel and sheer and the two end stations, or a wide layout typed from a drawing, with waterlines,
+  buttocks, the sheer, full-length hard chines, stem and stern profiles, and units in metres, millimetres, feet or
+  feet-inches-eighths. SeaCraft builds a symmetric half-model and corrects it until its refined surface passes
+  through the readings, then reports how far each reading is from the fitted hull, station by station. That
+  distance is the only claim the import makes: the hull is within it of the table, and the table is as good as the
+  drawing it came from. Readings that disagree with each other by more than 1 mm are reported, and by more than 2 %
+  of the beam refused as a typing slip. Known limits: chines that end partway along the hull, a raked transom (a
+  transom is one station) and a keel or skeg below the canoe body are not supported; the design draft is not in a
+  table, so give it with `--draft` or in the project settings. Drafts are measured from the lowest control point, so
+  a full model's refined keel, which lies a little above its control keel, gives a slightly different volume at the
+  same draft than its half model read back from its offsets.
+
 ## 0.8.0 (2026-12-03)
 
 Floodable length and builder materials. SeaCraft now draws floodable length curves for spacing watertight
