@@ -547,6 +547,7 @@
   "export.threemf": "3MF (welded mesh)…",
   "fit.warning.disagree_buttock": "station x = {x}: the buttock at {at} m reads {reading} m, {by} mm above where the other readings put the hull; the hull passes through all of them, so check that cell if the drawing is more precise than that",
   "fit.warning.disagree_waterline": "station x = {x}: the waterline at {at} m reads {reading} m, {by} mm inside where the other readings put the hull; the hull passes through all of them, so check that cell if the drawing is more precise than that",
+  "fit.warning.keel_datum": "SeaCraft measures drafts from the lowest control point, which lies {mm} mm below the table's keel: add {mm} mm to a draft read off the drawing before you set it (a draft given with the import is converted already)",
   "fit.warning.sparse": "station x = {x}: only {points} readings besides the keel and sheer; the hull there is a guess between them",
   "floodable.check.bulkhead_outside": "not judged: a bulkhead at x = {x} m lies outside the hull ({aft} to {fwd} m)",
   "floodable.check.outside_curve": "not judged: the floodable length curve does not reach the compartment’s centre",

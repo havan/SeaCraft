@@ -270,7 +270,8 @@ struct ImportOffsetsArgs {
     /// Control points per station, keel to sheer
     #[arg(long, default_value_t = 16)]
     rows: usize,
-    /// Design draft above the keel in metres, saved in the model
+    /// Design draft in metres, measured from the table's keel as on the drawing; saved in the model
+    /// converted to SeaCraft's datum, the lowest control point
     #[arg(long)]
     draft: Option<f64>,
     #[command(flatten)]
@@ -1989,7 +1990,7 @@ fn cmd_import_offsets(a: ImportOffsetsArgs, tr: Tr) -> Result<()> {
     };
     let (mut surface, report) = offsets_fit::fit(&table, &opts).map_err(anyhow::Error::msg)?;
     if let Some(draft) = a.draft {
-        surface.settings.draft = draft;
+        surface.settings.draft = report.draft_from_table(draft);
     }
     seacraft_core::io::write_atomic(&a.output, fef::write(&surface))
         .with_context(|| format!("cannot write {}", a.output.display()))?;

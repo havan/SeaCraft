@@ -86,6 +86,10 @@ pub enum FitWarning {
     /// A reading the station's other readings disagree with by more than 1 mm, but by less than
     /// the slip the fit refuses (2 % of the beam, at least 10 mm): drawing precision, most likely
     /// near a flat part of the section. The hull passes through every reading.
+    /// The net's lowest control point lies this far below the table's keel (more than 1 mm):
+    /// a draft read off the drawing needs it added before it is set in the project. A draft given
+    /// with the import is converted already.
+    KeelDatum { below_m: f64 },
     Disagreement {
         x: f64,
         /// The waterline or buttock the reading lies on.
@@ -107,6 +111,10 @@ impl FitWarning {
             FitWarning::SparseStation { x, points } => tr.fmt(
                 Key::FitWarningSparse,
                 &[("x", &format!("{x:.3}")), ("points", &points.to_string())],
+            ),
+            FitWarning::KeelDatum { below_m } => tr.fmt(
+                Key::FitWarningKeelDatum,
+                &[("mm", &format!("{:.1}", below_m * 1000.0))],
             ),
             FitWarning::Disagreement {
                 x,
@@ -150,9 +158,24 @@ pub struct FitReport {
     pub passes: usize,
     /// Largest gap left between a control point's target and its refined vertex, metres.
     pub vertex_gap_m: f64,
+    /// How far the net's lowest control point lies below the table's lowest keel reading, metres.
+    /// SeaCraft measures drafts from the lowest control point, and the correction pulls it below
+    /// the keel where the keel line bends, so a draft read off the drawing needs this added
+    /// ([`FitReport::draft_from_table`]).
+    pub keel_below_table_m: f64,
     pub warnings: Vec<FitWarning>,
 }
 
+impl FitReport {
+    /// A draft measured from the table's keel, as SeaCraft measures it: from the net's lowest
+    /// control point. The waterline stays where the drawing puts it.
+    pub fn draft_from_table(&self, draft: f64) -> f64 {
+        draft + self.keel_below_table_m
+    }
+}
+
+/// A net keel further than this below the table's keel is reported.
+const KEEL_DATUM_NOTE_M: f64 = 1e-3;
 /// An end station narrower than this is put on the centreline; wider, it is a transom.
 const END_WIDTH_M: f64 = 1e-3;
 /// A profile must reach this far beyond the end station to add a column.
@@ -292,6 +315,18 @@ pub fn fit(table: &OffsetsTable, opts: &FitOptions) -> Result<(Surface, FitRepor
 
     let mut report = measure(&s, table, opts, passes, vertex_gap_m, &|i| collapsed(i));
     report.warnings.extend(disagreements);
+    let table_keel = table
+        .stations
+        .iter()
+        .map(|st| st.keel_z)
+        .fold(f64::INFINITY, f64::min);
+    let net_keel = s.points.iter().map(|p| p.p.z).fold(f64::INFINITY, f64::min);
+    report.keel_below_table_m = (table_keel - net_keel).max(0.0);
+    if report.keel_below_table_m > KEEL_DATUM_NOTE_M {
+        report.warnings.push(FitWarning::KeelDatum {
+            below_m: report.keel_below_table_m,
+        });
+    }
     Ok((s, report))
 }
 
@@ -760,6 +795,8 @@ fn correct(s: &mut Surface, targets: &[Option<Vec3>], opts: &FitOptions) -> (usi
             if let Some(t) = t {
                 let p = &mut s.points[k].p;
                 *p += *t - m.verts[k];
+                // A half model: the centreline stays on it, and nothing crosses it.
+                p.y = if t.y == 0.0 { 0.0 } else { p.y.max(0.0) };
             }
         }
         passes += 1;
@@ -834,6 +871,7 @@ fn measure(
         mean_m: if count > 0 { sum / count as f64 } else { 0.0 },
         passes,
         vertex_gap_m,
+        keel_below_table_m: 0.0,
         warnings,
     }
 }

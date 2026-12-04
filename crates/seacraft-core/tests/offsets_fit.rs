@@ -152,6 +152,46 @@ fn fit_refuses_offsets_that_disagree() {
     assert!(e.contains("2.000") && e.contains("0.500"), "{e}");
 }
 
+/// The kayık example, decked, with a keel that rises steeply into its stem and stern: its table of
+/// offsets read back. The correction pulls the net's lowest control point below the table's keel to
+/// bring the refined keel down onto it, and SeaCraft measures drafts from the lowest control point,
+/// so the report says by how much, warns, and converts a draft read off the drawing: at the
+/// converted draft the fitted hull floats with the example's volume.
+#[test]
+fn kayik_round_trip_converts_the_draft_to_the_net_keel() {
+    use seacraft_core::examples::{build, Example};
+    use seacraft_core::offsets;
+    let (src, _) = build(Example::Kayik9m).unwrap();
+    let t = src.settings.draft;
+    let hull = Hull::new(&src, FitOptions::default().subdivision);
+    let wls = offsets::default_waterlines(&hull, 12);
+    let bts = offsets::default_buttocks(&hull, 6);
+    let table = offsets::table_of_offsets(&hull, 24, &wls, &bts);
+    let ends = offsets::end_stations(&hull, &wls, &bts);
+    let parsed = seacraft_core::offsets_import::parse(&offsets::csv_long(&table, &ends)).unwrap();
+    let (s, r) = fit(&parsed, &FitOptions::default()).unwrap();
+    let (want, got) = (measure(&src, t), measure(&s, r.draft_from_table(t)));
+    println!(
+        "kayik: keel below table {:.4} worst {:.5} V {:.4} vs {:.4} ({:+.3} %)",
+        r.keel_below_table_m,
+        r.worst_m,
+        got.volume_m3,
+        want.volume_m3,
+        100.0 * (got.volume_m3 - want.volume_m3) / want.volume_m3
+    );
+    assert!(r.keel_below_table_m > 0.01, "{}", r.keel_below_table_m);
+    assert!(r
+        .warnings
+        .iter()
+        .any(|w| matches!(w, FitWarning::KeelDatum { .. })));
+    assert!(
+        rel(got.volume_m3, want.volume_m3) < 0.015,
+        "volume {} vs {}",
+        got.volume_m3,
+        want.volume_m3
+    );
+}
+
 /// A printed table read off a drawing to the nearest eighth of an inch: the demo's offsets rounded
 /// to 3.175 mm. Its waterlines and buttocks then disagree by a few millimetres at the bilge (5.5 mm
 /// at x = 6.3, measured), which is drawing precision, not a slip: the table is fitted, and the

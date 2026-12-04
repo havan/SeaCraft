@@ -1052,7 +1052,7 @@ impl McpServer {
         let (mut surface, report) = seacraft_core::offsets_fit::fit(&table, &opts)
             .map_err(|e| format!("import_offsets: {e}"))?;
         if let Some(draft) = number_arg(a, "draft") {
-            surface.settings.draft = draft;
+            surface.settings.draft = report.draft_from_table(draft);
         }
         self.surface = surface;
         self.opts =
@@ -3380,7 +3380,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "csv": {"type": "string", "description": "The table's text (CSV, long or wide layout)"},
                     "path": {"type": "string", "description": "A CSV file holding the table (when `csv` is not given)"},
                     "rows": integer("Control points per station, keel to sheer (default 16)"),
-                    "draft": number("Design draft above the keel in metres, saved in the model"),
+                    "draft": number("Design draft in metres, measured from the table's keel as on the drawing; saved converted to SeaCraft's datum, the lowest control point (the reply's keel_below_table_m)"),
                 }),
                 &[],
             ),

@@ -2272,6 +2272,15 @@ $BWL = B$, $LWL = L$. The table is written by the test from the equation, never 
   3.15 mm from the fitted section (asserted below 6 mm), mean 0.41 mm, volume at the design draft 0.62 m
   0.155 % below the demo's (asserted within 0.3 %). Frozen SeaCraft output: it catches a change in the export,
   the reader or the fit, and proves nothing about either hull against a drawing.
+- `kayik_round_trip_converts_the_draft_to_the_net_keel`: the decked kayık example's table (24 stations, 12
+  waterlines, 6 buttocks, end stations), read back. Its keel rises steeply into the stem and stern, and the
+  correction pulls the net's lowest control point 87.1 mm below the table's keel to bring the refined keel down onto
+  it; SeaCraft measures drafts from the lowest control point, so the fit reports that offset and converts a draft
+  read off the drawing. Measured: worst reading 22.4 mm, volume at the converted design draft 0.743 % below the
+  example's (asserted within 1.5 %; −26 % without the conversion). Frozen SeaCraft output, like the demo's round
+  trip. Written before the export took the sheer at the deck edge, the trawler's table put its sheer at the deck's
+  crown and read back 165 mm out; it now reads back within 28 mm and 0.19 % of its volume, though its skeg and
+  raked transom are outside what the fit supports, so it has no test.
 - `a_table_rounded_to_an_eighth_of_an_inch_is_fitted_with_a_warning`: the demo's table (20 stations, 10
   waterlines, 5 buttocks) with every reading rounded to 3.175 mm, as a printed table read off a drawing is. Its
   waterline at 0.166 m at $x = 6.3$ then reads 5.5 mm inside where the buttocks put the bilge (2.0 mm when rounded to
