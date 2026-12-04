@@ -180,7 +180,10 @@ the published hulls in Possible later work, which need an example fitted to prin
   window, the CLI, MCP and the control channel; the demo's offsets read back float within 0.3 % of its volume
   (`docs/oracles.md` §56). Chines that end partway, raked transoms and appendages remain. Drafts are measured
   from the lowest control point, which a fitted net pulls below the drawn keel (87 mm on the kayık); measuring
-  them from the refined keel instead would remove the correction the import now states.
+  them from the refined keel instead would remove the correction the import now states. The window's import is a
+  dialog with a preview, the problems the fit cannot read (left out when ticked) and the draft. Still to come:
+  chines in SeaCraft's own CSV export (a hard-chine hull read back from it comes back round), and a smoother
+  remedy for a bulb than leaving its tip out.
 - [ ] Background images in the Profile, Plan and Body views, each calibrated by two points of known position, with
   opacity, saved in the project.
 - [ ] The same on the command line, over the control channel and over MCP.

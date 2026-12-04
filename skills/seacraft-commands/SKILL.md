@@ -70,7 +70,10 @@ MCP. See `docs/architecture.md`.
   writes or the wide layout typed from a printed table; `offsets_fit::fit` builds the net and corrects it until
   each control point's refined vertex lands on the table, then measures each reading's distance to the fitted
   refined section. Every front end reports that distance; it is the only claim the fit makes. Hard chines must run
-  the whole length; a transom is a station at one `x`.
+  the whole length; a transom is a station at one `x`. `offsets_fit::issues` lists the stations the fit refuses,
+  each with a `LeaveOut` remedy (the reading or the station), and `resolve` applies them: the CLI's
+  `--leave-out-problems`, the `leave_out_problems` parameter and the window's import dialog (`import_dialog.rs`),
+  which previews the fit in a `Job` and installs only a fit for its current choices.
 
 * **Floodable length (`damage.floodable`, MCP `floodable_length`, `seacraft floodable`, the window's view, the
   report section)**: the layout (loading, permeabilities, margin line, factor, bulkheads) lives in the project

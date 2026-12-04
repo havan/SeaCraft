@@ -109,6 +109,7 @@ crates/seacraft-gui/
   src/selection.rs          the selected control points and the active one
   src/connected_presets.rs  the user's connected-edit.json beside the settings
   src/history.rs            snapshot undo/redo (64)
+  src/import_dialog.rs      File ▸ New ▸ From a table of offsets: problems to leave out, options, preview fitted in a Job
   src/messages.rs           typed message log (level, text, time) + Messages window
   src/recent.rs             File > Open recent list, JSON eframe::Storage in the data dir
   src/autosave.rs           periodic autosave (30 s, locked session pair) + startup crash recovery modal
