@@ -1195,7 +1195,6 @@ mod tests {
         assert_eq!(copied_rows("layer,area\nbaseline,2\nhull,3\n"), 2);
     }
 
-
     fn sample() -> ViewTable {
         ViewTable {
             columns: vec![
